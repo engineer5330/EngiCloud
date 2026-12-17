@@ -36,6 +36,14 @@ pnpm dev
 
 Перед первым запуском Playwright установите Chromium с помощью `pnpm --dir web exec playwright install chromium`. Для уже установленного Google Chrome подойдёт `PW_CHANNEL=chrome pnpm test:e2e` в macOS или Linux. Тесты сами запускают Vite при необходимости. Скриншоты сохраняются в `web/test-results`. При статическом размещении направляйте неизвестные пути на `index.html` для поддержки маршрутов SPA.
 
+## Обновление через GitHub
+
+1. Отправьте изменения frontend в `main`. Можно также открыть [Publish EngiCloud](https://github.com/engineer5330/EngiCloud/actions/workflows/publish.yml), выбрать **Run workflow** и ветку `main`.
+2. Дождитесь успешного завершения заданий **build** и **publish**. GitHub Actions помещает проверенную сборку и SHA исходного коммита в отдельную ветку `site`.
+3. В корне проекта на Mac запустите `pnpm deploy:site`. Команда загрузит последнюю успешную сборку из GitHub независимо от локальных изменений и передаст её на сервер через существующий SSH-профиль `site`. В конце она напечатает опубликованную ревизию.
+
+Для возврата к предыдущей версии выполните `pnpm rollback:site`. Подробности в [инструкции публикации](docs/DEPLOYMENT.md). Сервер не получает доступа к закрытому репозиторию. После завершения workflow действующая версия меняется только при выполнении команды публикации на Mac.
+
 ## Публикация в подпапке
 
 Для [демо EngiCloud](https://panel.example.invalid/projects/engicloud/) задайте общий префикс Vite и TanStack Router при сборке. Локальный запуск без префикса по-прежнему работает в корне.

@@ -37,6 +37,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm lint
           pnpm test
+          python3 -B -m unittest discover -s deploy
           pnpm build --base /projects/engicloud/
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -75,9 +76,13 @@ jobs:
           fi
           if [[ -n "$(git ls-remote origin refs/heads/site)" ]]; then
             git fetch --depth=1 origin refs/heads/site
-            git reset --soft FETCH_HEAD
+            git update-ref refs/heads/site FETCH_HEAD
           fi
           echo "$GITHUB_SHA" > revision.txt
           git add -- index.html assets revision.txt
+          if git diff --cached --quiet; then
+            echo "The site branch already contains this build."
+            exit 0
+          fi
           git commit -m "Publish $GITHUB_SHA"
           git push origin HEAD:refs/heads/site

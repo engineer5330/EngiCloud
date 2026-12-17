@@ -9,6 +9,8 @@
     "test": "pnpm --dir web test",
     "test:e2e": "pnpm --dir web test:e2e",
     "typecheck": "pnpm --dir web typecheck",
+    "deploy:site": "python3 deploy/publish.py",
+    "rollback:site": "python3 deploy/publish.py --rollback",
     "format": "pnpm --dir web format"
   }
 }
