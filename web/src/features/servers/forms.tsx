@@ -8,7 +8,9 @@ import { Button } from '@/components/ui/button'
 import { CountrySelect } from '@/components/ui/Flag'
 import { useT } from '@/locales'
 import { copy, reportError } from '@/utils/actions'
-import { services } from '@/services/api'
+import { services, isLive } from '@/services/api'
+import type { Enrollment } from '@/services/api/contracts'
+import { installCommand } from '@/services/api/install'
 import { refresh, useServers } from '@/hooks/data'
 import { openDialog, closeDialog } from '@/stores/dialogs'
 
@@ -16,7 +18,7 @@ const blank: ServerInfo = {
   name: '',
   city: '',
   provider: '',
-  country: 'DE',
+  country: isLive ? 'RU' : 'DE',
   description: '',
   tags: [],
   os: 'Ubuntu 24.04 LTS',
@@ -50,7 +52,7 @@ function InfoFields({ value, change }: { value: ServerInfo; change: (p: Partial<
       </Field>
       <Field label={t('Provider')}>
         <input
-          required
+          required={!isLive}
           maxLength={64}
           pattern=".*\S.*"
           value={value.provider}
@@ -96,6 +98,97 @@ function useNameCheck() {
   }
 }
 export function AddServer() {
+  return isLive ? <ConnectServer /> : <DemoAddServer />
+}
+function ConnectServer() {
+  const t = useT(),
+    valid = useNameCheck()
+  const [info, set] = useState(blank)
+  const [ticket, issued] = useState<Enrollment>()
+  const [pending, busy] = useState(false)
+  const [expired, expire] = useState(false)
+  const servers = useServers()
+  const connected = !!ticket && servers.data?.some((s) => s.id === ticket.id)
+  useEffect(() => {
+    if (!ticket || connected) return
+    const timer = window.setTimeout(() => expire(true), Math.max(0, ticket.expiresAt - Date.now()))
+    return () => clearTimeout(timer)
+  }, [ticket, connected])
+  async function request(e: FormEvent) {
+    e.preventDefault()
+    if (pending || !services.servers.invite || !valid(info.name)) return
+    busy(true)
+    try {
+      const invitation = await services.servers.invite(clean(info))
+      expire(false)
+      issued(invitation)
+    } catch {
+      reportError()
+    } finally {
+      busy(false)
+    }
+  }
+  return (
+    <Modal title={t('Add server')} onClose={closeDialog}>
+      {!ticket ? (
+        <form onSubmit={request}>
+          <InfoFields value={info} change={(patch) => set({ ...info, ...patch })} />
+          <div className="actions">
+            <Button onClick={closeDialog}>{t('Cancel')}</Button>
+            <Submit busy={pending}>{t('Continue')}</Submit>
+          </div>
+        </form>
+      ) : connected ? (
+        <div className="stack">
+          <div className="connection" role="status">
+            <Check className="success" />
+            <h2>{t('Server connected')}</h2>
+            <span>{info.name}</span>
+          </div>
+          <div className="actions">
+            <Button variant="default" onClick={closeDialog}>
+              {t('Done')}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={request} className="stack">
+          <h3>
+            {t('Installation')} · {info.name}
+          </h3>
+          {expired ? (
+            <p className="notice">{t('This command has expired.')}</p>
+          ) : (
+            <>
+              <p className="muted">
+                {t('Run once on the target server. Requires Linux, systemd 247+, curl and sudo.')}
+              </p>
+              <code className="block-code">{installCommand(ticket)}</code>
+              <p className="notice">{t('The command is valid for 10 minutes. Keep it private.')}</p>
+              <div className="row wrap" role="status">
+                <LoaderCircle className="animate-spin accent" />
+                {t('Waiting for agent')}
+              </div>
+            </>
+          )}
+          <div className="actions">
+            <Button onClick={closeDialog}>{t('Close')}</Button>
+            {expired ? (
+              <Submit busy={pending}>{t('Get new command')}</Submit>
+            ) : (
+              <Button variant="default" onClick={() => copy(installCommand(ticket))}>
+                <Copy />
+                {t('Copy command')}
+              </Button>
+            )}
+          </div>
+        </form>
+      )}
+    </Modal>
+  )
+}
+
+function DemoAddServer() {
   const t = useT(),
     valid = useNameCheck()
   const [info, set] = useState(blank),

@@ -1,4 +1,23 @@
 export const ru = {
+  'Create administrator account': 'Создание учётной записи',
+  'Enter the one-time setup code from the Core host.':
+    'Для первого входа нужен одноразовый код с сервера EngiCloud Core.',
+  'Setup code': 'Код активации',
+  'Create account': 'Создать аккаунт',
+  'At least 12 characters': 'Не менее 12 символов',
+  'Check your sign-in details.': 'Проверьте данные для входа.',
+  'Please wait before trying again.': 'Подождите секунду и попробуйте снова.',
+  'Core is unavailable': 'EngiCloud Core недоступен',
+  'Run once on the target server. Requires Linux, systemd 247+, curl and sudo.':
+    'Выполните команду на сервере Linux с архитектурой x86-64 или ARM64. Понадобятся systemd 247+, curl и sudo.',
+  'The command is valid for 10 minutes. Keep it private.':
+    'Команда действует 10 минут. Никому её не передавайте.',
+  'This command has expired.': 'Срок действия команды истёк.',
+  'Get new command': 'Получить новую команду',
+  'Password changed': 'Пароль изменён',
+  'Active for up to 12 hours. Changing your password ends other sessions.':
+    'Время сеанса до 12 часов. Смена пароля завершит другие сеансы.',
+  'Notifications appear in the dashboard.': 'Уведомления отображаются в панели.',
   Overview: 'Обзор',
   Servers: 'Серверы',
   Incidents: 'Инциденты',

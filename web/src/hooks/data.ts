@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { QueryClient, useQuery } from '@tanstack/react-query'
-import { services as api } from '@/services/api'
+import { services as api, isLive } from '@/services/api'
 import type { Range, Row } from '@/types'
 import { useSetting } from '@/stores/preferences'
 
@@ -37,7 +37,8 @@ export const refresh = async () => {
   await api.metrics.refresh()
   await client.invalidateQueries()
 }
-export const tick = () => client.invalidateQueries({ queryKey: ['metrics'] })
+export const tick = () =>
+  client.invalidateQueries(isLive ? { type: 'active' } : { queryKey: ['metrics'] })
 export function useStream() {
   const interval = useSetting('interval')
   const zone = useSetting('timezone')

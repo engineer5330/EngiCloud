@@ -43,7 +43,7 @@ export interface Server extends ServerConfig {
   boot: number
   since: number
   offlineAt?: number
-  seed: number
+  seed?: number
 }
 export interface Traffic {
   rx: number

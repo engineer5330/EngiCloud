@@ -16,6 +16,16 @@ test('dashboard and detail links stay inside the deployment path after reload', 
   })
   const response = await page.goto(entry.href)
   expect(response?.ok()).toBeTruthy()
+  if (process.env.ENGICLOUD_URL) {
+    await expect(page).toHaveURL(entry.origin + prefix + '/login')
+    await expect(page.locator('input[type=email]')).toBeVisible()
+    await expect(page.locator('[name=password]')).toBeVisible()
+    expect((await page.request.get(entry.origin + prefix + '/api/v1/state')).status()).toBe(401)
+    await page.goto(entry.origin + prefix + '/servers/protected')
+    await expect(page).toHaveURL(entry.origin + prefix + '/login')
+    expect(errors).toEqual([])
+    return
+  }
   await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
   await expect(page.locator('canvas').first()).toBeVisible()
   await page.getByRole('link', { name: 'DE-01', exact: true }).click()

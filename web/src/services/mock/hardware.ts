@@ -35,7 +35,7 @@ export function hardware(s: Server, sample: Sample) {
     },
     interfaces: [
       { name: 'eth0', ip: s.ip, connections: Math.round(48 + sample.rx * 61), errors: 0 },
-      { name: 'lo', ip: '127.0.0.1', connections: 8 + s.seed, errors: 0 },
+      { name: 'lo', ip: '127.0.0.1', connections: 8 + (s.seed ?? 0), errors: 0 },
     ],
     drives: [
       drive('vda1', '/', 'ext4', root, (used * root) / s.disk, 0.35),

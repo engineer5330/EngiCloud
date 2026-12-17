@@ -10,7 +10,14 @@ import type {
   TrafficReport,
 } from '@/types'
 
+export interface Enrollment {
+  id: string
+  token: string
+  expiresAt: number
+  sha256: string
+}
 export interface ServerService {
+  invite?(info: ServerInfo): Promise<Enrollment>
   list(): Promise<Server[]>
   create(info: ServerInfo): Promise<Server>
   update(id: string, config: ServerConfig): Promise<Server>
@@ -33,8 +40,10 @@ export interface SettingsService {
 }
 export interface AuthService {
   authenticated(): boolean
-  login(email: string, password: string): Promise<void>
-  logout(): void
+  setupRequired?(): boolean
+  available?(): boolean
+  login(email: string, password: string, code?: string): Promise<void>
+  logout(): void | Promise<void>
   changePassword(password: string): Promise<void>
 }
 export interface Services {

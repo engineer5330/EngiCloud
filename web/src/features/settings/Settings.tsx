@@ -19,7 +19,7 @@ import { Pairs } from '@/components/ui/DataTable'
 import { usePreferences, update } from '@/stores/preferences'
 import { useT, type Key } from '@/locales'
 import type { Settings as Preferences } from '@/types'
-import { services } from '@/services/api'
+import { services, isLive } from '@/services/api'
 import { reportError } from '@/utils/actions'
 import logo from '@/assets/logo.svg'
 
@@ -205,23 +205,27 @@ function Notifications() {
   }
   return (
     <>
-      <Section label="Delivery channels">
-        <p className="notice">{t('Demo only. No messages are sent.')}</p>
-        <ToggleRow name="telegram" label="Telegram" />
-        <ToggleRow name="emailAlerts" label="Email" />
-        <ToggleRow name="webhook" label="Webhooks" />
-        <Button
-          className="self-start"
-          onClick={() =>
-            channels.length
-              ? toast(t('Demo notification'), { description: channels.join(' · ') })
-              : toast.info(t('Enable a channel to test delivery.'))
-          }
-        >
-          <Bell />
-          {t('Test notification')}
-        </Button>
-      </Section>
+      {isLive ? (
+        <p className="notice">{t('Notifications appear in the dashboard.')}</p>
+      ) : (
+        <Section label="Delivery channels">
+          <p className="notice">{t('Demo only. No messages are sent.')}</p>
+          <ToggleRow name="telegram" label="Telegram" />
+          <ToggleRow name="emailAlerts" label="Email" />
+          <ToggleRow name="webhook" label="Webhooks" />
+          <Button
+            className="self-start"
+            onClick={() =>
+              channels.length
+                ? toast(t('Demo notification'), { description: channels.join(' · ') })
+                : toast.info(t('Enable a channel to test delivery.'))
+            }
+          >
+            <Bell />
+            {t('Test notification')}
+          </Button>
+        </Section>
+      )}
       <Section label="Thresholds">
         <form className="stack" onSubmit={save}>
           <div className="form-grid">
@@ -267,7 +271,7 @@ function Account() {
     try {
       await services.auth.changePassword(String(data.get('first')))
       form.reset()
-      toast.success(t('Password change simulated'))
+      toast.success(t(isLive ? 'Password changed' : 'Password change simulated'))
     } catch {
       reportError()
     }
@@ -291,15 +295,33 @@ function Account() {
       </Section>
       <Section label="Change password">
         <p className="notice">
-          {t('Use a sample password of at least 8 characters. It will be discarded.')}
+          {t(
+            isLive
+              ? 'At least 12 characters'
+              : 'Use a sample password of at least 8 characters. It will be discarded.',
+          )}
         </p>
         <form onSubmit={password} autoComplete="off">
           <div className="form-grid">
             <Field label={t('New password')}>
-              <input name="first" type="password" autoComplete="new-password" required minLength={8} />
+              <input
+                name="first"
+                type="password"
+                autoComplete="new-password"
+                required
+                minLength={isLive ? 12 : 8}
+                maxLength={256}
+              />
             </Field>
             <Field label={t('Confirm password')}>
-              <input name="second" type="password" autoComplete="new-password" required minLength={8} />
+              <input
+                name="second"
+                type="password"
+                autoComplete="new-password"
+                required
+                minLength={isLive ? 12 : 8}
+                maxLength={256}
+              />
             </Field>
           </div>
           <div className="actions">
@@ -315,6 +337,24 @@ function Security() {
     t = useT()
   const [create, set] = useState(false),
     [remove, revoke] = useState<{ type: 'tokens' | 'sessions'; name: string }>()
+  if (isLive)
+    return (
+      <Section label="Security">
+        <div className="setting-row">
+          <span className="row">
+            <Monitor />
+            {t('This browser')}
+          </span>
+          <span className="badge online">{t('Current session')}</span>
+        </div>
+        <p className="muted">
+          {t('Active for up to 12 hours. Changing your password ends other sessions.')}
+        </p>
+        <Button className="self-start" onClick={() => services.auth.logout()}>
+          {t('Sign out')}
+        </Button>
+      </Section>
+    )
   function entry(name: string, type: 'tokens' | 'sessions') {
     return (
       <div className="setting-row" key={name}>
@@ -416,8 +456,8 @@ function About() {
       </div>
       <Pairs
         pairs={[
-          ['Version', 'v0.1.0 Monitor'],
-          ['Data source', t('Local simulation')],
+          ['Version', isLive ? 'v0.2.0' : 'v0.1.0 Monitor'],
+          ['Data source', isLive ? 'EngiCloud Core' : t('Local simulation')],
           ['Platform', navigator.platform],
           ['Time zone', Intl.DateTimeFormat().resolvedOptions().timeZone],
         ]}

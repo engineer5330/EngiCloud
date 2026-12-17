@@ -73,12 +73,12 @@ function network(seed: number, time: number) {
   }
 }
 export function sample(s: Server, time: number): Sample {
-  const [cpu0, ram, disk] = profile(s.seed),
-    n = Math.floor(time / tick) + s.seed * 431
-  const { rx, tx } = network(s.seed, time)
+  const [cpu0, ram, disk] = profile(s.seed ?? 0),
+    n = Math.floor(time / tick) + (s.seed ?? 0) * 431
+  const { rx, tx } = network(s.seed ?? 0, time)
   const pressure =
     6 * wave(n / 9) + 4 * wave(n / 3) + 2 * wave(n) + 19 * Math.max(wave(n / 5 + 1), 0) ** 6
-  const cpu = s.seed === 2 ? clamp(cpu0 + pressure * 0.45, 90, 99) : clamp(cpu0 + pressure, 2, 88)
+  const cpu = (s.seed ?? 0) === 2 ? clamp(cpu0 + pressure * 0.45, 90, 99) : clamp(cpu0 + pressure, 2, 88)
   const memory = clamp(ram + wave(n / 18) * 3 + pressure * 0.16, 0, 100)
   return {
     time,
@@ -102,7 +102,7 @@ export function volume(s: Server, start: number, end: number): Traffic {
   while (cursor < end) {
     const full = cursor % block === 0 && cursor + block <= end
     const dt = full ? block : Math.min(tick - (cursor % tick), end - cursor)
-    const rate = full ? base(s.seed, cursor / block) : network(s.seed, cursor)
+    const rate = full ? base(s.seed ?? 0, cursor / block) : network(s.seed ?? 0, cursor)
     // Rates are decimal MB/s, counters are decimal MB.
     rx += (rate.rx * dt) / 1000
     tx += (rate.tx * dt) / 1000

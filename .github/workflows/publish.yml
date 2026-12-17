@@ -38,7 +38,7 @@ jobs:
           pnpm lint
           pnpm test
           python3 -B -m unittest discover -s deploy
-          pnpm build --base /projects/engicloud/
+          VITE_DATA_SOURCE=api pnpm build --base /projects/engicloud/
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: static-site

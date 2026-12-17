@@ -1,3 +1,4 @@
+import { number } from '@/utils/format'
 import type { Key, Translate } from '@/locales'
 import type { Incident, IncidentStatus, Severity, EventType } from '@/types'
 export const events: Record<EventType, Key> = {
@@ -29,4 +30,4 @@ const descriptions: Record<EventType, Key> = {
   reboot: 'Server restarted',
 }
 export const describe = (event: Incident, t: Translate) =>
-  t(descriptions[event.type]) + (event.value ? ' ' + event.value + '%' : '')
+  t(descriptions[event.type]) + (event.value ? ' ' + number(event.value) + '%' : '')

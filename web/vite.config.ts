@@ -4,6 +4,9 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 
 export default defineConfig({
+  server: process.env.ENGICLOUD_DEV_CORE
+    ? { proxy: { '/api/v1': { target: process.env.ENGICLOUD_DEV_CORE, ws: true } } }
+    : undefined,
   plugins: [react(), tailwindcss()],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   build: {

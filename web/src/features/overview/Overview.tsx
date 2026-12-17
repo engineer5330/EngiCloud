@@ -104,7 +104,7 @@ function Summary() {
         visual={<Spark lines={[['memory', 'var(--memory)']]} points={points} />}
       >
         <span>
-          {number(s.used)} GB / {s.ram} GB
+          {number(s.used)} GB / {number(s.ram)} GB
         </span>
       </Widget>
       <Widget

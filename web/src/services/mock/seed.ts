@@ -1,29 +1,13 @@
+import { defaults as common } from '../defaults'
 import type { EventType, Incident, Server, Settings, Status } from '@/types'
 
 export const day = 86400000
 export const defaults: Settings = {
-  title: 'EngiCloud',
+  ...common,
   locale: 'en',
-  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-  dateFormat: 'iso',
-  units: 'bytes',
-  interval: 5,
-  theme: 'dark',
-  compact: false,
-  collapsed: false,
-  view: 'table',
-  privacy: false,
-  telegram: false,
-  emailAlerts: true,
-  webhook: false,
-  cpu: 90,
-  memory: 85,
-  disk: 90,
-  delay: 60,
   user: 'Alex Morgan',
   email: 'alex@example.com',
-  twoFactor: false,
-  tokens: [],
+  emailAlerts: true,
   sessions: ['Firefox · Linux', 'Safari · iOS'],
 }
 const inventory: [string, string, string, string, string, number, number, number, number, Status][] = [

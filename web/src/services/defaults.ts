@@ -1,0 +1,27 @@
+import type { Settings } from '@/types'
+
+export const defaults: Settings = {
+  title: 'EngiCloud',
+  locale: 'ru',
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  dateFormat: 'iso',
+  units: 'bytes',
+  interval: 5,
+  theme: 'dark',
+  compact: false,
+  collapsed: false,
+  view: 'table',
+  privacy: false,
+  telegram: false,
+  emailAlerts: false,
+  webhook: false,
+  cpu: 90,
+  memory: 85,
+  disk: 90,
+  delay: 60,
+  user: 'Admin',
+  email: '',
+  twoFactor: false,
+  tokens: [],
+  sessions: [],
+}

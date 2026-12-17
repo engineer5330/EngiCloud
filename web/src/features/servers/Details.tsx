@@ -23,19 +23,25 @@ function Stats({ row }: { row: Row }) {
   const t = useT(),
     { server: s, metric: m } = row
   const stats = [
-    [Cpu, 'CPU usage', percent(m.cpu), s.cores + ' vCPU · ' + s.frequency + ' GHz', m.cpu],
+    [
+      Cpu,
+      'CPU usage',
+      percent(m.cpu),
+      s.cores + ' vCPU · ' + (s.frequency ? number(s.frequency, 2) + ' GHz' : '—'),
+      m.cpu,
+    ],
     [
       MemoryStick,
       'Memory usage',
       percent(m.memory),
-      number((s.ram * m.memory) / 100) + ' / ' + s.ram + ' GB',
+      number((s.ram * m.memory) / 100) + ' / ' + number(s.ram) + ' GB',
       m.memory,
     ],
     [
       HardDrive,
       'Disk usage',
       percent(m.disk),
-      number((s.disk * m.disk) / 100) + ' / ' + s.disk + ' GB',
+      number((s.disk * m.disk) / 100) + ' / ' + number(s.disk) + ' GB',
       m.disk,
     ],
     [Clock, 'Uptime', duration(m.uptime, t), s.os, null],
@@ -117,7 +123,7 @@ function Storage({ row, points, range }: ChartsProps & { row: Row }) {
             d.name,
             d.mount,
             d.fs,
-            d.capacity + ' GB',
+            number(d.capacity) + ' GB',
             number(d.used) + ' GB',
             number(d.capacity - d.used) + ' GB',
             scaled(d.read),
@@ -155,16 +161,16 @@ function System({ row }: { row: Row }) {
           ['Architecture', s.arch],
           ['CPU model', s.model],
           ['CPU cores', s.cores],
-          ['CPU frequency', s.frequency + ' GHz'],
+          ['CPU frequency', s.frequency ? number(s.frequency, 2) + ' GHz' : '—'],
           ['Virtualization', sys.virtualization],
-          ['Total RAM', s.ram + ' GB'],
-          ['Swap', sys.swap + ' GB'],
+          ['Total RAM', number(s.ram) + ' GB'],
+          ['Swap', number(sys.swap) + ' GB'],
           ['Uptime', duration(m.uptime, t)],
           ['Agent version', sys.agent],
           ['Last boot', dateTime(s.boot, zone)],
           ['Server time', dateTime(m.time, zone, 'date') + ' ' + dateTime(m.time, zone, 'time')],
           ['Time zone', sys.zone],
-          ['Provider', s.provider],
+          ['Provider', s.provider || '—'],
         ]}
       />
     </div>
@@ -215,9 +221,7 @@ export default function Details() {
             <Copy />
           </IconButton>
         )}
-        <span>
-          {cityName(s.city, t)} · {s.provider}
-        </span>
+        <span>{[cityName(s.city, t), s.provider].filter(Boolean).join(' · ')}</span>
         {s.tags.map((tag) => (
           <span key={tag} className="tag">
             {tag}

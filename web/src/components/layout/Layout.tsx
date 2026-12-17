@@ -32,7 +32,7 @@ import { usePreferences, useSetting, update } from '@/stores/preferences'
 import { useT, type Key } from '@/locales'
 import { useTheme } from '@/hooks/theme'
 import { useIncidents, useServers, useStream, useMetrics } from '@/hooks/data'
-import { services } from '@/services/api'
+import { services, isLive } from '@/services/api'
 import { matches, masked } from '@/utils/metrics'
 import { AddServer, RemoveServer, ServerForm } from '@/features/servers/forms'
 import { shouldNotify } from '@/features/incidents/notifications'
@@ -92,6 +92,7 @@ function Profile({ full = false }: { full?: boolean }) {
       <hr />
       <Item
         onClick={() => {
+          if (isLive) return void services.auth.logout()
           services.auth.logout()
           void nav({ to: '/login' })
         }}
@@ -262,7 +263,7 @@ function Sidebar({ hide }: { hide: () => void }) {
         <div className="connection-status" title={t('Panel connected')}>
           <Signal className="success" />
           <span>{t('Connected')}</span>
-          <small>v0.1.0</small>
+          <small>{isLive ? 'v0.2.0' : 'v0.1.0'}</small>
         </div>
         <Profile full />
       </div>
