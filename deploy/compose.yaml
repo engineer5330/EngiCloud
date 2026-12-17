@@ -1,4 +1,20 @@
 services:
+  core:
+    image: caddy:2.9
+    entrypoint: ["/runtime/current/engicloud-core"]
+    command: []
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 96m
+    pids_limit: 48
+    volumes:
+      - ./private:/data
+      - ./runtime:/runtime:ro
+    networks: [internal]
   static:
     image: caddy:2.9
     restart: unless-stopped
@@ -15,10 +31,14 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./live:/srv:ro
+      - ./runtime:/runtime:ro
     networks:
+      internal: {}
       proxy:
         aliases: [engicloud-static]
 networks:
+  internal:
+    internal: true
   proxy:
     external: true
     name: example-proxy

@@ -10,7 +10,16 @@
 			X-Content-Type-Options nosniff
 			X-Robots-Tag "noindex, nofollow"
 			Referrer-Policy no-referrer
-			Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+			Content-Security-Policy "default-src 'self'; connect-src 'self' wss://panel.example.invalid; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		}
+		handle /api/v1/* {
+			header Cache-Control "no-store"
+			reverse_proxy core:8081
+		}
+		handle_path /install/* {
+			root * /runtime/current/downloads
+			header Cache-Control "no-store"
+			file_server
 		}
 		handle /assets/* {
 			header Cache-Control "public, max-age=31536000, immutable"

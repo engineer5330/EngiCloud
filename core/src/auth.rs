@@ -177,6 +177,7 @@ pub async fn save(State(app): State<App>, Json(mut prefs): Json<Value>) -> Resul
                 | "collapsed"
                 | "view"
                 | "privacy"
+                | "delay"
                 | "cpu"
                 | "memory"
                 | "disk"
