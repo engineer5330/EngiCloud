@@ -27,7 +27,7 @@ function Traffic({ server, now }: { server: Server; now: number }) {
   const { data } = useTraffic(server.id)
   const [quota, set] = useState(server.quota)
   if (!data) return <Skeleton />
-  const { used, percent, estimate } = projection(data, server.quota, now)
+  const { used, percent, estimate } = projection(data, server.quota, now, server.since)
   return (
     <div className="two-col traffic">
       <section className="panel section">

@@ -33,7 +33,10 @@ export function useRows() {
   }
   return { rows, loading: !servers || !metrics }
 }
-export const refresh = () => client.invalidateQueries()
+export const refresh = async () => {
+  await api.metrics.refresh()
+  await client.invalidateQueries()
+}
 export const tick = () => client.invalidateQueries({ queryKey: ['metrics'] })
 export function useStream() {
   const interval = useSetting('interval')

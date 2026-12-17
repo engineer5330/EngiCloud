@@ -109,6 +109,7 @@ export default function Plot({
           min: 0,
           max: unit === '%' ? 100 : undefined,
           splitNumber: 4,
+          interval: unit === '%' ? 25 : undefined,
           axisLabel: {
             ...label,
             margin: 12,
@@ -126,7 +127,7 @@ export default function Plot({
             data: data.map((p) => p[line.key] * factor),
             symbol: 'circle',
             symbolSize: 6,
-            showSymbol: false,
+            showSymbol: data.length === 1,
             smooth: 0.18,
             emphasis: { focus: 'none', scale: true },
             lineStyle: { width: 1.9, color: stroke },

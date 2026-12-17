@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowDown,
@@ -275,8 +275,8 @@ export function AddButton() {
     </Button>
   )
 }
-function useSmallScreen() {
-  const [query] = useState(() => matchMedia('(max-width: 1099px)'))
+function useMedia(condition: string) {
+  const [query] = useState(() => matchMedia(condition))
   return useSyncExternalStore(
     (fn) => {
       query.addEventListener('change', fn)
@@ -285,7 +285,6 @@ function useSmallScreen() {
     () => query.matches,
   )
 }
-import { useSyncExternalStore } from 'react'
 
 export function ServerList({ page = false }: { page?: boolean }) {
   const t = useT(),
@@ -295,9 +294,11 @@ export function ServerList({ page = false }: { page?: boolean }) {
   const [filters, set] = useState(clearFilters),
     [shown, show] = useState(false),
     [sort, order] = useState<Sort | null>(null)
-  const small = useSmallScreen(),
+  const small = useMedia('(max-width: 1099px)'),
+    wide = useMedia('(min-width: 1540px)'),
     grid = small || view === 'grid'
-  const { data: series } = useHistory('live', undefined, grid || window.innerWidth >= 1540)
+  const showSparks = grid || wide
+  const { data: series } = useHistory('live', undefined, showSparks)
   const filtered = filterRows(rows, filters, sort, privacy)
   const count = [filters.country, filters.status, filters.tag].filter(Boolean).length
   const patch = (p: Partial<Filters>) => set({ ...filters, ...p })
@@ -315,7 +316,7 @@ export function ServerList({ page = false }: { page?: boolean }) {
       key={row.server.id}
       row={row}
       grid={grid}
-      points={series?.find((h) => h.id === row.server.id)?.points}
+      points={showSparks ? series?.find((h) => h.id === row.server.id)?.points : undefined}
     />
   ))
   return (

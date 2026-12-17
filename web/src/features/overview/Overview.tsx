@@ -109,7 +109,7 @@ function Summary() {
       </Widget>
       <Widget
         icon={ArrowDownUp}
-        title={t('Network traffic')}
+        title={t('Monthly traffic')}
         value={
           <>
             {amount} <small>{unit}</small>

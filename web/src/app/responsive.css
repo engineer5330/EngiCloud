@@ -373,3 +373,16 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+@media (min-width: 1100px) and (max-width: 1380px) {
+  .table-shell .server-table tr :is(th, td):first-child {
+    padding-left: var(--pad);
+  }
+}
+@media (max-width: 460px) {
+  .widget:last-child h3 {
+    line-height: 1.2;
+  }
+  .details .server-title.row {
+    gap: 8px;
+  }
+}

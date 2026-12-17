@@ -17,6 +17,7 @@ export interface ServerService {
   remove(id: string): Promise<void>
 }
 export interface MetricsService {
+  refresh(): Promise<void>
   current(): Promise<Snapshot[]>
   history(range: Range, id?: string): Promise<Series[]>
   traffic(id: string): Promise<TrafficReport>

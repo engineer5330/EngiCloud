@@ -28,13 +28,14 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Menu, Item, IconButton, Modal } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { useDialogs, closeDialog, openDialog, addServer } from '@/stores/dialogs'
-import { useSetting, update } from '@/stores/preferences'
+import { usePreferences, useSetting, update } from '@/stores/preferences'
 import { useT, type Key } from '@/locales'
 import { useTheme } from '@/hooks/theme'
-import { useIncidents, useServers, useStream } from '@/hooks/data'
+import { useIncidents, useServers, useStream, useMetrics } from '@/hooks/data'
 import { services } from '@/services/api'
 import { matches, masked } from '@/utils/metrics'
 import { AddServer, RemoveServer, ServerForm } from '@/features/servers/forms'
+import { shouldNotify } from '@/features/incidents/notifications'
 import { events } from '@/features/incidents/events'
 import logo from '@/assets/logo.svg'
 
@@ -105,10 +106,15 @@ function Notifications() {
   const t = useT(),
     nav = useNavigate()
   const servers = useServers().data ?? []
-  const active = (useIncidents().data ?? []).filter(
-    (e) =>
-      e.status === 'active' &&
-      servers.find((s) => s.id === e.serverId && s.notifications && !s.maintenance),
+  const settings = usePreferences((s) => s.settings)
+  const now = useMetrics().dataUpdatedAt || Date.now()
+  const active = (useIncidents().data ?? []).filter((e) =>
+    shouldNotify(
+      e,
+      servers.find((s) => s.id === e.serverId),
+      settings,
+      now,
+    ),
   )
   return (
     <Menu
@@ -238,7 +244,14 @@ function Sidebar({ hide }: { hide: () => void }) {
       </Link>
       <nav aria-label={t('Navigation')}>
         {links.map(([to, Icon, k]) => (
-          <Link key={to} to={to} activeOptions={{ exact: to === '/' }} title={t(k)} onClick={hide}>
+          <Link
+            key={to}
+            to={to}
+            activeOptions={{ exact: to === '/' }}
+            aria-label={t(k)}
+            title={t(k)}
+            onClick={hide}
+          >
             <Icon />
             <span>{t(k)}</span>
             {to === '/incidents' && active > 0 && <b>{active}</b>}

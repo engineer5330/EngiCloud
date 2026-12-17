@@ -307,7 +307,7 @@ export const ru = {
   'Token name already exists': 'Токен с таким именем уже существует',
   'Appearance settings': 'Настройки оформления',
   Traffic: 'Трафик',
-  'Monthly network traffic': 'Трафик за месяц',
+  'Monthly traffic': 'Трафик за месяц',
   Usage: 'Нагрузка',
   Telegram: 'Telegram',
 } as const

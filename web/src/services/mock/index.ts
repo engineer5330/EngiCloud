@@ -14,7 +14,7 @@ const key = 'engicloud:monitor:1'
 function load(): Database {
   const now = Date.now()
   try {
-    const raw = localStorage.getItem(key)
+    const raw = typeof window === 'undefined' ? null : window.localStorage.getItem(key)
     if (raw) {
       const db = JSON.parse(raw) as Database
       if (Array.isArray(db.servers) && Array.isArray(db.events) && db.settings && db.next) return db
@@ -30,7 +30,7 @@ export function createMock(): Services {
   const save = (update: Partial<Database>) => {
     db = { ...db, ...update }
     try {
-      localStorage.setItem(key, JSON.stringify(db))
+      if (typeof window !== 'undefined') window.localStorage.setItem(key, JSON.stringify(db))
     } catch {
       /* Memory-only session. */
     }
@@ -55,7 +55,8 @@ export function createMock(): Services {
   }
   let authenticated = true
   try {
-    authenticated = sessionStorage.getItem('engicloud:logout') !== '1'
+    authenticated =
+      typeof window === 'undefined' || window.sessionStorage.getItem('engicloud:logout') !== '1'
   } catch {
     /* Session only. */
   }
@@ -76,7 +77,7 @@ export function createMock(): Services {
           ram: 16,
           disk: 320,
           cores: 4,
-          model: models[seed % 4],
+          model: info.arch === 'aarch64' ? 'Ampere Altra' : models[seed % 4],
           frequency: 2.8,
           status: 'online',
           since: created,
@@ -120,6 +121,9 @@ export function createMock(): Services {
       },
     },
     metrics: {
+      async refresh() {
+        now = Date.now()
+      },
       async current() {
         const { month: start } = boundaries(now, db.settings.timezone, 1)
         return db.servers.map((s) => snapshot(s, now, month(s, start)))
