@@ -87,11 +87,12 @@ def deploy(revision):
         for name in CONFIGS:
             shutil.copyfile(target / name, ROOT / name)
         subprocess.run(['docker', 'compose', 'config', '--quiet'], check=True)
-        services = ['core']
-        if not existing or any(previous[name] != (target / name).read_bytes() for name in CONFIGS):
-            services.append('static')
-        subprocess.run(['docker', 'compose', 'up', '-d', '--pull', 'never', '--force-recreate',
-                        *services], check=True)
+        if existing and all(previous[name] == (target / name).read_bytes() for name in CONFIGS):
+            # Both services mount the whole runtime tree. Core reads the new symlink at startup.
+            subprocess.run(['docker', 'compose', 'restart', 'core'], check=True)
+        else:
+            subprocess.run(['docker', 'compose', 'up', '-d', '--pull', 'never', '--force-recreate',
+                            'core', 'static'], check=True)
         check(target)
     except BaseException:
         if existing:

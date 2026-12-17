@@ -7,6 +7,12 @@
 - Keep mock credentials disposable. Do not store passwords, tokens, webhook secrets or enrollment commands. Use only documentation ranges for sample public IPs. Installation examples must be inert and clearly labeled.
 - Do not add real backend or agent processes as a side effect of UI work. Update the proposal in docs/API.md when a contract changes.
 
+## v0.2 production mode
+
+- Keep the offline demo as the local default. Production uses VITE_DATA_SOURCE=api and the authenticated adapter in web/src/services/api.
+- Rust sources live in core/, agent/ and protocol/. Run cargo fmt --all --check, cargo test --workspace --locked and the deployment unit tests. Use the disposable local Core test in docs/DEPLOYMENT.md for live UI changes.
+- Never commit secrets, generated installers or runtime artifacts. Keep enrollment tokens out of logs and URLs. Treat first-run activation as an owner action.
+
 ## Structure
 
 - Work in web/src. Use features for workflows, components/ui for shared controls, components/charts for graphs and components/layout for navigation.
