@@ -36,6 +36,20 @@ pnpm dev
 
 Перед первым запуском Playwright установите Chromium с помощью `pnpm --dir web exec playwright install chromium`. Для уже установленного Google Chrome подойдёт `PW_CHANNEL=chrome pnpm test:e2e` в macOS или Linux. Тесты сами запускают Vite при необходимости. Скриншоты сохраняются в `web/test-results`. При статическом размещении направляйте неизвестные пути на `index.html` для поддержки маршрутов SPA.
 
+## Публикация в подпапке
+
+Для [демо EngiCloud](https://panel.example.invalid/projects/engicloud/) задайте общий префикс Vite и TanStack Router при сборке. Локальный запуск без префикса по-прежнему работает в корне.
+
+```sh
+pnpm build --base /projects/engicloud/
+```
+
+Публикуйте только содержимое `web/dist/`. Для маршрутов внутри `/projects/engicloud/` сервер должен отдавать файл `index.html` этой сборки. Запросы к `/projects/engicloud/assets/` должны получать сами файлы или HTTP 404. После публикации проверьте навигацию, прямую загрузку страницы сервера и загрузку ресурсов.
+
+```sh
+ENGICLOUD_URL=https://panel.example.invalid/projects/engicloud pnpm --dir web exec playwright test deployment.spec.ts
+```
+
 ## Границы демонстрации
 
 Данные серверов, инциденты и предпочтения хранятся в localStorage текущего origin. Для возврата к исходной конфигурации удалите запись `engicloud:monitor:1` и обновите страницу. Состояние выхода относится к вкладке. Демо не защищает данные. Используйте вымышленные адреса и пароли. Пароли отбрасываются, хранятся только названия демонстрационных токенов. Уведомления не отправляются наружу. Команда в мастере — пример, выполнять её не нужно.

@@ -48,6 +48,7 @@ const login = createRoute({
   component: lazyRouteComponent(() => import('@/features/auth/Login')),
 })
 export const router = createRouter({
+  basepath: import.meta.env.BASE_URL,
   routeTree: root.addChildren([
     shell.addChildren([overview, servers, details, incidents, settings]),
     login,
