@@ -1,0 +1,348 @@
+use super::*;
+use serde::Serialize;
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
+pub struct Info {
+    pub name: String,
+    pub country: String,
+    pub city: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+}
+impl Info {
+    fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty()
+            || self.name.chars().count() > 48
+            || self.country.len() != 2
+            || !self.country.chars().all(|c| c.is_ascii_uppercase())
+            || self.city.chars().count() > 48
+            || self.provider.chars().count() > 64
+            || self.tags.len() > 70
+            || self.tags.iter().map(String::len).sum::<usize>() > 560
+            || self.description.chars().count() > 400
+        {
+            return Err(BAD);
+        }
+        Ok(())
+    }
+}
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Config {
+    #[serde(flatten)]
+    info: Info,
+    maintenance: bool,
+    notifications: bool,
+    quota: metrics::Quota,
+}
+pub async fn issue(app: &App, info: Info) -> Result<Value> {
+    info.validate()?;
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM servers WHERE name=?)")
+        .bind(&info.name)
+        .fetch_one(&app.db)
+        .await?
+    {
+        return Err(Failure(StatusCode::CONFLICT));
+    }
+    let id = secret()[..24].to_string();
+    let token = secret();
+    let expires = now() + 600_000;
+    let config = Config {
+        info,
+        maintenance: false,
+        notifications: true,
+        quota: metrics::Quota {
+            gb: 10000,
+            day: 1,
+            direction: "total".into(),
+        },
+    };
+    sqlx::query("INSERT INTO invitations VALUES(?,?,?,?)")
+        .bind(digest(&token))
+        .bind(&id)
+        .bind(serde_json::to_string(&config)?)
+        .bind(expires)
+        .execute(&app.db)
+        .await?;
+    Ok(json!({"id":id,"token":token,"expiresAt":expires,"sha256":app.installer}))
+}
+pub async fn invite(State(app): State<App>, Json(info): Json<Info>) -> Result<Json<Value>> {
+    Ok(Json(issue(&app, info).await?))
+}
+pub async fn enroll(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(r): Json<Report>,
+) -> Result<Json<Value>> {
+    if !r.valid() {
+        return Err(BAD);
+    }
+    let mut tx = app.db.begin().await?;
+    let at = now();
+    let row =
+        sqlx::query("DELETE FROM invitations WHERE digest=? AND expires>? RETURNING id,config")
+            .bind(header(&h, "x-engicloud-agent")?)
+            .bind(at)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(DENIED)?;
+    let id: String = row.get("id");
+    let config: &str = row.get("config");
+    let cfg: Config = serde_json::from_str(config)?;
+    let key = secret();
+    sqlx::query("INSERT INTO servers(id,name,digest,config,report,since,updated,previous_cpu) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(cfg.info.name).bind(digest(&key)).bind(config).bind(serde_json::to_string(&r)?)
+        .bind(at).bind(at).bind(r.cpu).execute(&mut *tx).await?;
+    metrics::record(&mut tx, &id, at, &r, None).await?;
+    instant(&mut tx, &id, "online", at).await?;
+    tx.commit().await?;
+    app.notify();
+    Ok(Json(json!({"id":id,"key":key})))
+}
+
+async fn instant(db: &mut SqliteConnection, id: &str, kind: &str, at: i64) -> Result<()> {
+    sqlx::query("INSERT INTO events(server,type,severity,started,ended) VALUES(?,?,'info',?,?)")
+        .bind(id)
+        .bind(kind)
+        .bind(at)
+        .bind(at)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+async fn alarm(
+    db: &mut SqliteConnection,
+    id: &str,
+    kind: &str,
+    value: f64,
+    active: bool,
+    at: i64,
+) -> Result<()> {
+    if active {
+        sqlx::query(
+            "INSERT OR IGNORE INTO events(server,type,severity,started,value) VALUES(?,?,?,?,?)",
+        )
+        .bind(id)
+        .bind(kind)
+        .bind(if kind == "offline" {
+            "critical"
+        } else {
+            "warning"
+        })
+        .bind(at)
+        .bind(value)
+        .execute(db)
+        .await?;
+    } else {
+        sqlx::query("UPDATE events SET ended=? WHERE server=? AND type=? AND ended IS NULL")
+            .bind(at)
+            .bind(id)
+            .bind(kind)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
+pub async fn report(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(r): Json<Report>,
+) -> Result<StatusCode> {
+    let key = header(&h, "x-engicloud-agent")?;
+    if !r.valid() {
+        return Err(BAD);
+    }
+    let at = now();
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query("SELECT id,config,updated,offline,report FROM servers WHERE digest=?")
+        .bind(&key)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DENIED)?;
+    let id: &str = row.get("id");
+    if at - row.get::<i64, _>("updated") < 2500 {
+        return Err(SLOW);
+    }
+    let prev: Report = serde_json::from_str(row.get("report"))?;
+    let cfg: Config = serde_json::from_str(row.get("config"))?;
+    let prefs = metrics::settings(&mut tx).await?;
+    sqlx::query("UPDATE servers SET report=?,updated=?,previous_cpu=?,offline=NULL WHERE id=?")
+        .bind(serde_json::to_string(&r)?)
+        .bind(at)
+        .bind(prev.cpu)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    metrics::record(&mut tx, id, at, &r, Some(&prev)).await?;
+    if row.get::<Option<i64>, _>("offline").is_some() {
+        alarm(&mut tx, id, "offline", 0., false, at).await?;
+        instant(&mut tx, id, "online", at).await?;
+    }
+    if r.uptime < prev.uptime {
+        instant(&mut tx, id, "reboot", at).await?
+    }
+    let watch = cfg.notifications && !cfg.maintenance;
+    for (kind, value, default) in [
+        ("cpu", r.cpu, 90.),
+        ("memory", r.memory, 85.),
+        ("disk", r.disk, 90.),
+    ] {
+        let limit = prefs[kind].as_f64().unwrap_or(default);
+        alarm(&mut tx, id, kind, value, watch && value >= limit, at).await?;
+    }
+    let percent = metrics::usage(&mut tx, id, &prefs, &cfg.quota, at).await?;
+    alarm(
+        &mut tx,
+        id,
+        "traffic",
+        percent,
+        watch && percent >= 100.,
+        at,
+    )
+    .await?;
+    tx.commit().await?;
+    app.notify();
+    Ok(StatusCode::NO_CONTENT)
+}
+pub async fn sweep(app: &App, prune: bool) -> Result<()> {
+    let at = now();
+    let mut tx = app.db.begin().await?;
+    let gone=sqlx::query("UPDATE servers SET offline=updated WHERE updated<? AND offline IS NULL RETURNING id,config")
+        .bind(at-30_000).fetch_all(&mut *tx).await?;
+    for row in &gone {
+        let cfg: Config = serde_json::from_str(row.get("config"))?;
+        if cfg.notifications && !cfg.maintenance {
+            alarm(&mut tx, row.get("id"), "offline", 0., true, at).await?
+        }
+    }
+    if prune {
+        for q in [
+            "DELETE FROM invitations WHERE expires<?",
+            "DELETE FROM sessions WHERE expires<?",
+        ] {
+            sqlx::query(q).bind(at).execute(&mut *tx).await?;
+        }
+        for (q, days) in [
+            ("DELETE FROM samples WHERE time<?", 30),
+            ("DELETE FROM traffic WHERE time<?", 65),
+            ("DELETE FROM events WHERE ended<?", 90),
+        ] {
+            sqlx::query(q)
+                .bind(at - DAY * days)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    if !gone.is_empty() {
+        app.notify()
+    }
+    Ok(())
+}
+pub async fn state(State(app): State<App>) -> Result<Json<Value>> {
+    let mut db = app.db.acquire().await?;
+    let prefs = metrics::settings(&mut db).await?;
+    let mut servers = Vec::new();
+    let mut metrics = Vec::new();
+    let rows = sqlx::query(
+        "SELECT id,config,report,since,updated,offline,previous_cpu,
+        EXISTS(SELECT 1 FROM events WHERE server=servers.id AND ended IS NULL) AS warning
+        FROM servers ORDER BY since",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for row in rows {
+        let id: &str = row.get("id");
+        let mut server: Value = serde_json::from_str(row.get("config"))?;
+        let mut report: Value = serde_json::from_str(row.get("report"))?;
+        let at: i64 = row.get("updated");
+        let offline: Option<i64> = row.get("offline");
+        let status = if server["maintenance"] == true {
+            "maintenance"
+        } else if offline.is_some() {
+            "offline"
+        } else if row.get::<bool, _>("warning") {
+            "warning"
+        } else {
+            "online"
+        };
+        for k in ["os", "arch", "model", "cores", "frequency", "ram", "ip"] {
+            server[k] = report[k].take()
+        }
+        server["id"] = json!(id);
+        server["since"] = json!(row.get::<i64, _>("since"));
+        server["status"] = json!(status);
+        server["disk"] = report["capacity"].take();
+        server["boot"] = json!(at - report["uptime"].as_i64().unwrap_or_default());
+        if let Some(time) = offline {
+            server["offlineAt"] = json!(time)
+        }
+        report["id"] = json!(id);
+        report["time"] = json!(at);
+        report["previousCpu"] = json!(row.get::<f64, _>("previous_cpu"));
+        report["month"] = metrics::month(&mut db, id, &prefs, now()).await?;
+        servers.push(server);
+        metrics.push(report);
+    }
+    Ok(Json(json!({"servers":servers,"metrics":metrics})))
+}
+pub async fn update(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(cfg): Json<Config>,
+) -> Result<StatusCode> {
+    cfg.info.validate()?;
+    cfg.quota.validate()?;
+    let mut tx = app.db.begin().await?;
+    sqlx::query("UPDATE servers SET name=?,config=? WHERE id=? RETURNING id")
+        .bind(&cfg.info.name)
+        .bind(serde_json::to_string(&cfg)?)
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if cfg.maintenance || !cfg.notifications {
+        sqlx::query("UPDATE events SET ended=? WHERE server=? AND ended IS NULL")
+            .bind(now())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    app.notify();
+    Ok(StatusCode::NO_CONTENT)
+}
+pub async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode> {
+    sqlx::query("DELETE FROM servers WHERE id=? RETURNING id")
+        .bind(id)
+        .fetch_one(&app.db)
+        .await?;
+    app.notify();
+    Ok(StatusCode::NO_CONTENT)
+}
+pub async fn events(State(app): State<App>) -> Result<Json<Vec<Value>>> {
+    let rows =
+        sqlx::query("SELECT * FROM events ORDER BY ended IS NULL DESC,started DESC LIMIT 500")
+            .fetch_all(&app.db)
+            .await?;
+    Ok(Json(rows.iter().map(|row|{
+        let ended:Option<i64>=row.get("ended");
+        let status=if ended.is_some(){"resolved"}else if row.get::<bool,_>("acknowledged"){"acknowledged"}else{"active"};
+        let mut event=json!({"id":row.get::<i64,_>("id").to_string(),"serverId":row.get::<String,_>("server"),
+            "type":row.get::<String,_>("type"),"severity":row.get::<String,_>("severity"),"started":row.get::<i64,_>("started"),"status":status});
+        if let Some(at)=ended{event["ended"]=json!(at)}
+        if let Some(value)=row.get::<Option<f64>,_>("value"){event["value"]=json!(value)}
+        event
+    }).collect()))
+}
+pub async fn ack(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
+    sqlx::query("UPDATE events SET acknowledged=1 WHERE id=? AND ended IS NULL RETURNING id")
+        .bind(id)
+        .fetch_one(&app.db)
+        .await?;
+    app.notify();
+    Ok(StatusCode::NO_CONTENT)
+}

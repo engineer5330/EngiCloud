@@ -1,0 +1,22 @@
+[package]
+name = "engicloud-core"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+engicloud-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+argon2 = "0.5"
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
+chrono = "0.4"
+chrono-tz = "0.10"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
