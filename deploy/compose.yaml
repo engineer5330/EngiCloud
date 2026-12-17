@@ -1,0 +1,22 @@
+services:
+  static:
+    image: caddy:2.9
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /config:size=2m,mode=1777
+      - /data:size=2m,mode=1777
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./live:/srv:ro
+    networks:
+      proxy:
+        aliases: [engicloud-static]
+networks:
+  proxy:
+    external: true
+    name: example-proxy
