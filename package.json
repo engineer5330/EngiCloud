@@ -1,0 +1,14 @@
+{
+  "name": "engicloud",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "dev": "pnpm --dir web dev",
+    "lint": "pnpm --dir web lint",
+    "build": "pnpm --dir web build",
+    "test": "pnpm --dir web test",
+    "test:e2e": "pnpm --dir web test:e2e",
+    "typecheck": "pnpm --dir web typecheck",
+    "format": "pnpm --dir web format"
+  }
+}
