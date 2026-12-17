@@ -1,3 +1,4 @@
+import { hardware } from './hardware'
 import type { Range, Sample, Server, Snapshot, Traffic } from '@/types'
 import { day } from './seed'
 
@@ -111,8 +112,10 @@ export function volume(s: Server, start: number, end: number): Traffic {
 }
 export function snapshot(s: Server, now: number, month: Traffic): Snapshot {
   const time = s.offlineAt ?? now
+  const point = sample(s, time)
   return {
-    ...sample(s, time),
+    ...point,
+    ...hardware(s, point),
     id: s.id,
     uptime: Math.max(0, time - s.boot),
     previousCpu: sample(s, time - 60000).cpu,

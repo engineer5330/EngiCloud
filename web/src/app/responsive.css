@@ -1,0 +1,375 @@
+@media (max-width: 1380px) {
+  .shell {
+    --side: 192px;
+    --gutter: 22px;
+  }
+  .workspace {
+    --pad: 16px;
+    --gap: 13px;
+  }
+  .server-table .server-icon {
+    display: none;
+  }
+  .server-table .meter {
+    gap: 6px;
+  }
+  .server-table .rail {
+    width: 34px;
+  }
+  .table-shell .server-table :is(th, td) {
+    padding-inline: 7px;
+  }
+  .server-table .identity .name {
+    max-width: 105px;
+  }
+  .widget .foot {
+    font-size: 11.5px;
+  }
+}
+@media (min-width: 1100px) and (max-width: 1219px) {
+  .shell:not(.collapsed) {
+    --side: 174px;
+    --gutter: 15px;
+  }
+  .server-table th[aria-sort='none'] button svg.lucide {
+    display: none;
+  }
+  .table-shell .server-table :is(th, td) {
+    padding-inline: 5px;
+    font-size: 11.5px;
+  }
+  .table-shell .server-table .mono,
+  .table-shell .server-table .ip {
+    font-size: 11px;
+  }
+  .server-table .rail {
+    width: 23px;
+  }
+  .server-table .location {
+    gap: 5px;
+  }
+  .server-table .location span {
+    max-width: 79px;
+  }
+  .server-table .badge {
+    font-size: 11px;
+    padding: 0 5px;
+  }
+  .server-table td .btn.icon {
+    width: 22px;
+  }
+  .sidebar nav a {
+    padding-inline: 6px;
+  }
+  .sidebar .brand {
+    font-size: 17px;
+    gap: 7px;
+    padding: 0 4px;
+  }
+  .sidebar .profile {
+    padding: 5px 0;
+  }
+  .widget .spark,
+  .widget .server-bars {
+    width: 36%;
+  }
+  .workspace {
+    --pad: 14px;
+    --gap: 10px;
+  }
+  .widget .foot {
+    gap: 6px;
+  }
+}
+@media (max-width: 1099px) {
+  .widgets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .server-list .toolbar {
+    flex-wrap: wrap;
+  }
+  .breadcrumbs > a:first-child,
+  .breadcrumbs > a:first-child + svg.lucide {
+    display: none;
+  }
+  .top-actions {
+    gap: 12px;
+  }
+}
+@media (max-width: 960px) {
+  .shell {
+    --side: 0px;
+    --gutter: 20px;
+  }
+  .shell .sidebar,
+  .topbar .desktop-only {
+    display: none;
+  }
+  .topbar .mobile-only {
+    display: inline-flex;
+    margin-left: -7px;
+  }
+  .shell .server-list .tools {
+    max-width: 100%;
+  }
+  .toolbar .tools .search-box {
+    flex: 1;
+    min-width: 90px;
+  }
+}
+@media (max-width: 720px) {
+  .shell {
+    --gutter: 14px;
+    --bar: 54px;
+  }
+  .workspace {
+    --pad: 14px;
+    --gap: 12px;
+  }
+  .workspace main {
+    padding-top: 17px;
+  }
+  .workspace h1 {
+    font-size: 21px;
+  }
+  .topbar {
+    gap: 7px;
+  }
+  .breadcrumbs {
+    border: 0;
+    padding: 0;
+    gap: 5px;
+  }
+  .top-actions,
+  .header-icons {
+    gap: 3px;
+  }
+  .header-icons {
+    padding: 0;
+    border: none;
+  }
+  .top-actions .live,
+  .top-actions .global-search span,
+  .global-search kbd,
+  .updated > span {
+    display: none;
+  }
+  .global-search {
+    width: 30px;
+    height: 32px;
+    background: none;
+    padding: 0;
+    border: 0;
+    justify-content: center;
+    color: var(--secondary);
+  }
+  .header-icons .btn.icon:first-child {
+    margin: 0;
+  }
+  .avatar-btn {
+    margin-left: 4px;
+  }
+  .topbar .btn.icon {
+    width: 30px;
+  }
+  .title-row .row {
+    gap: 4px;
+  }
+  .title-row .btn:not(.icon) {
+    font-size: 12px;
+    padding-inline: 9px;
+  }
+  .workspace .widgets {
+    gap: 10px;
+  }
+  .workspace .widget {
+    padding: 13px;
+  }
+  .widget h3 {
+    font-size: 12px;
+    gap: 6px;
+  }
+  .widget h3 svg.lucide {
+    width: 14px;
+    height: 14px;
+  }
+  .widget-body {
+    margin: 9px 0 5px;
+    min-height: 29px;
+    gap: 4px;
+  }
+  .widget .foot {
+    font-size: 10.5px;
+    gap: 5px;
+  }
+  .widget .foot span {
+    gap: 3px;
+  }
+  .widget .foot svg.lucide {
+    width: 12px;
+    height: 12px;
+  }
+  .widget .value {
+    font-size: 20px;
+  }
+  .widget .spark,
+  .widget .server-bars {
+    height: 26px;
+    width: 38%;
+  }
+  .widget .server-bars {
+    gap: 2px;
+  }
+  .widget .server-bars i {
+    height: 19px;
+    width: 4px;
+  }
+  .chart {
+    padding: 14px 12px 9px;
+  }
+  .chart-head {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .chart-head .segments {
+    width: 100%;
+    display: flex;
+  }
+  .chart-head .segments button {
+    flex: 1;
+    min-width: 0;
+    padding: 0 4px;
+  }
+  .chart .plot {
+    height: 167px;
+  }
+  .chart .legends {
+    font-size: 11px;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 10px 0 5px;
+  }
+  .chart .legends button {
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .chart .legends b {
+    margin-left: 1px;
+  }
+  .chart .legends svg.lucide {
+    width: 13px;
+  }
+  .server-list .tools {
+    width: 100%;
+    gap: 6px;
+  }
+  .server-list .toolbar {
+    gap: 12px;
+  }
+  .server-list .tools .btn:not(.icon) {
+    padding: 0 9px;
+    gap: 5px;
+  }
+  .server-list .tools .search-box {
+    gap: 6px;
+    padding: 0 7px;
+  }
+  .tools .search-box input:not([type='checkbox']) {
+    font-size: 12px;
+  }
+  .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .server-card .identity .name {
+    max-width: 104px;
+  }
+  .server-card .badge {
+    font-size: 11px;
+    padding: 0 6px;
+  }
+  .modal:not(.drawer) {
+    padding: 16px;
+  }
+  .modal.palette {
+    padding: 0;
+    top: 9vh;
+  }
+  .stepper {
+    gap: 8px;
+  }
+  .stepper span {
+    font-size: 11px;
+    line-height: 1.2;
+  }
+  .modal .form-grid {
+    gap: 10px;
+  }
+  .field {
+    font-size: 12px;
+  }
+}
+@media (max-width: 420px) {
+  .overview .chart .legends {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .overview .chart .legends button {
+    display: grid;
+    grid-template-columns: 14px 1fr;
+    text-align: left;
+  }
+  .overview .chart .legends button b {
+    grid-column: 2;
+    margin: 0;
+  }
+  .workspace .widget {
+    padding: 11px 10px;
+  }
+  .widget .foot {
+    font-size: 10px;
+  }
+  .widget .value {
+    font-size: 18px;
+  }
+  .server-card .server-icon {
+    display: none;
+  }
+  .server-card .badge {
+    font-size: 10.5px;
+  }
+  .server-card .row:first-child {
+    gap: 5px;
+  }
+  .widget h3 {
+    font-size: 11.5px;
+    letter-spacing: -0.2px;
+  }
+  .widget .foot .dot {
+    width: 5px;
+    height: 5px;
+  }
+}
+@media (max-width: 375px) {
+  .shell {
+    --gutter: 11px;
+  }
+  .widget .foot {
+    gap: 4px;
+  }
+  .widget .foot span {
+    gap: 2px;
+  }
+  .widget .foot svg.lucide {
+    width: 11px;
+  }
+  .widget .value {
+    font-size: 17px;
+  }
+  .widget .spark {
+    width: 33%;
+  }
+  .modal .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

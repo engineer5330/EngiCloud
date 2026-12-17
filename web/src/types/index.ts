@@ -60,6 +60,25 @@ export interface Sample extends Traffic {
   swap: number
 }
 export interface Snapshot extends Sample {
+  system: {
+    hostname: string
+    kernel: string
+    virtualization: string
+    swap: number
+    agent: string
+    zone: string
+  }
+  interfaces: { name: string; ip: string; connections: number; errors: number }[]
+  drives: {
+    name: string
+    mount: string
+    fs: string
+    capacity: number
+    used: number
+    read: number
+    write: number
+    iops: number
+  }[]
   id: string
   uptime: number
   previousCpu: number
