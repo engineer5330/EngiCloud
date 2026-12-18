@@ -688,6 +688,11 @@ async fn approved_job_registers_exactly_once_and_leaves_no_credentials() {
     let enrolled = call(app, "POST", "agent/enroll", &token, json!(report), 200).await;
     assert_eq!(enrolled["id"], plan["id"]);
     let id = enrolled["id"].as_str().unwrap();
+    // The installer has registered the agent, but has not returned to Core yet.
+    let registering = f.server().await;
+    assert_eq!(registering["status"], "maintenance");
+    assert_eq!(registering["maintenance"], false);
+    assert_eq!(registering["setupMaintenance"], true);
     call(
         app,
         "DELETE",
@@ -709,6 +714,8 @@ async fn approved_job_registers_exactly_once_and_leaves_no_credentials() {
     inspected(&mut pipe, &state).await;
     let job = f.finished(&plan).await;
     assert_eq!(job["status"], "done");
+    assert_eq!(f.server().await["status"], "online");
+    assert_eq!(f.server().await["setupMaintenance"], false);
     assert_eq!(job["plan"]["serverId"], id);
     assert_eq!(job["completed"], plan["steps"]);
     assert_eq!(job["result"], json!(state.facts));
@@ -766,6 +773,144 @@ async fn approved_job_registers_exactly_once_and_leaves_no_credentials() {
         call(app, "GET", "setup", &f.owner, Value::Null, 200).await["jobs"],
         json!([])
     );
+}
+
+impl Fixture {
+    async fn server(&self) -> Value {
+        call(&self.app, "GET", "state", &self.owner, Value::Null, 200).await["servers"][0].clone()
+    }
+
+    async fn open_events(&self) -> Vec<String> {
+        sqlx::query_scalar("SELECT type FROM events WHERE ended IS NULL ORDER BY type")
+            .fetch_all(&self.app.db)
+            .await
+            .unwrap()
+    }
+
+    async fn existing_plan(&self, id: &str, state: &Inspection) -> (Value, Pipe) {
+        let mut req = self.challenge().await;
+        req["serverId"] = json!(id);
+        req["info"] = Value::Null;
+        req["profile"] = json!(Profile {
+            firewall: true,
+            ..Default::default()
+        });
+        self.preview(&req, state).await
+    }
+}
+
+#[tokio::test]
+async fn maintenance_tracks_running_and_restoring_until_terminal_state() {
+    let f = Fixture::new().await;
+    let app = &f.app;
+    let ticket = call(
+        app,
+        "POST",
+        "enrollments",
+        &f.owner,
+        json!({"name":"node","country":"GB","city":"London"}),
+        200,
+    )
+    .await;
+    let mut report = Report {
+        ram: 4.,
+        cores: 2,
+        uptime: 50000,
+        cpu: 99.,
+        ..Default::default()
+    };
+    report.system.hostname = "example".into();
+    let node = call(
+        app,
+        "POST",
+        "agent/enroll",
+        ticket["token"].as_str().unwrap(),
+        json!(report),
+        200,
+    )
+    .await;
+    let id = node["id"].as_str().unwrap();
+    let key = node["key"].as_str().unwrap();
+    let mut state = example();
+    state.agent_hash = digest(key);
+    state.facts.agent = true;
+    let age = || sqlx::query("UPDATE servers SET updated=updated-60000").execute(&app.db);
+    age().await.unwrap();
+    call(app, "POST", "agent/report", key, json!(report), 204).await;
+    let (plan, mut pipe) = f.existing_plan(id, &state).await;
+    assert_eq!(f.server().await["status"], "warning");
+    assert_eq!(f.open_events().await, ["cpu"]);
+    f.apply(&plan, 200).await;
+    assert_eq!(f.server().await["status"], "maintenance");
+    assert!(f.open_events().await.is_empty());
+    age().await.unwrap();
+    report.cpu = 97.;
+    call(app, "POST", "agent/report", key, json!(report), 204).await;
+    let snapshot = call(app, "GET", "state", &f.owner, Value::Null, 200).await;
+    assert_eq!(snapshot["metrics"][0]["cpu"], 97.);
+    assert!(f.open_events().await.is_empty());
+    inspected(&mut pipe, &state).await;
+    assert!(matches!(receive(&mut pipe).await, Action::Arm { .. }));
+    ok(&mut pipe).await;
+    assert!(matches!(receive(&mut pipe).await, Action::Firewall { .. }));
+    pipe.send(&Err::<(), Problem>(Problem::Firewall))
+        .await
+        .unwrap();
+    assert!(matches!(receive(&mut pipe).await, Action::Restore { .. }));
+    age().await.unwrap();
+    crate::nodes::sweep(app, false).await.unwrap();
+    assert_eq!(f.server().await["status"], "maintenance");
+    assert!(f.open_events().await.is_empty());
+    ok(&mut pipe).await;
+    assert!(matches!(receive(&mut pipe).await, Action::Reconnect));
+    ok(&mut pipe).await;
+    inspected(&mut pipe, &state).await;
+    assert_eq!(f.finished(&plan).await["problem"], "restored");
+    assert_eq!(f.server().await["status"], "offline");
+    for _ in 0..2 {
+        crate::nodes::sweep(app, false).await.unwrap();
+    }
+    assert_eq!(f.open_events().await, ["offline"]);
+    call(app, "POST", "agent/report", key, json!(report), 204).await;
+    assert_eq!(f.open_events().await, ["cpu"]);
+
+    // Keep the manual preference, including changes made while setup runs.
+    let path = format!("servers/{id}");
+    for (before, during) in [(true, true), (true, false), (false, true)] {
+        let mut config = f.server().await;
+        config["maintenance"] = json!(before);
+        call(app, "PUT", &path, &f.owner, config, 204).await;
+        let (plan, mut pipe) = f.existing_plan(id, &state).await;
+        f.apply(&plan, 200).await;
+        let mut config = f.server().await;
+        assert_eq!(config["maintenance"], before);
+        assert_eq!(config["setupMaintenance"], true);
+        config["maintenance"] = json!(during);
+        call(app, "PUT", &path, &f.owner, config, 204).await;
+        assert_eq!(f.server().await["status"], "maintenance");
+        let mut changed = state.clone();
+        changed.state_hash = secret();
+        inspected(&mut pipe, &changed).await;
+        assert_eq!(f.finished(&plan).await["problem"], "changed");
+        let server = f.server().await;
+        assert_eq!(server["maintenance"], during);
+        assert_eq!(server["setupMaintenance"], false);
+        assert_eq!(
+            server["status"],
+            if during { "maintenance" } else { "online" }
+        );
+    }
+    let mut config = f.server().await;
+    config["maintenance"] = json!(false);
+    call(app, "PUT", &path, &f.owner, config, 204).await;
+    sqlx::query("UPDATE setup_jobs SET active=1 WHERE id=?")
+        .bind(plan["id"].as_str().unwrap())
+        .execute(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(f.server().await["status"], "maintenance");
+    super::recover(app).await.unwrap();
+    assert_eq!(f.server().await["status"], "online");
 }
 
 #[tokio::test]

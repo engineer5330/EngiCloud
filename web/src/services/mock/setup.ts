@@ -58,9 +58,18 @@ export function setupSimulation(
         restoreBy: restoring ? job.started + (failedAt + 3) * 600 : null,
       }
     }
-    if (index < steps.length)
+    if (index < steps.length - 1)
       return { ...job, completed: steps.slice(0, index), current: steps[index], updated: Date.now() }
+    // Registration precedes the final monitoring check, as in Core.
     const serverId = job.plan.serverId ?? create(info, target, facts.release).id
+    if (index < steps.length)
+      return {
+        ...job,
+        plan: { ...job.plan, serverId },
+        completed: steps.slice(0, index),
+        current: 'finish',
+        updated: Date.now(),
+      }
     const result = {
       ...facts,
       agent: true,

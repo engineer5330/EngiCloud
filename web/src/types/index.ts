@@ -32,6 +32,7 @@ export interface ServerConfig extends ServerInfo {
   quota: Quota
 }
 export interface Server extends ServerConfig {
+  setupMaintenance?: boolean
   id: string
   ip: string
   status: Status

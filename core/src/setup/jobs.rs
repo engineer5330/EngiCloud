@@ -64,6 +64,9 @@ pub(super) async fn start(app: App, review: Review) -> Outcome<Job> {
     sqlx::query("INSERT INTO setup_jobs(id,address,name,server,active,started,updated,report) VALUES(?,?,?,?,1,?,?,?)")
         .bind(&job.plan.id).bind(address).bind(&job.plan.name).bind(&job.plan.server_id)
         .bind(at).bind(at).bind(serde_json::to_string(&job)?).execute(&mut *tx).await?;
+    if let Some(id) = &job.plan.server_id {
+        nodes::close_incidents(&mut tx, id, at).await?;
+    }
     tx.commit().await?;
     app.notify();
     let mut run = job.clone();

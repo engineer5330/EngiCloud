@@ -1,4 +1,7 @@
 export const setup = {
+  'Keep maintenance mode on after setup': 'Оставить режим обслуживания после настройки',
+  'Automatic maintenance pauses alerts during setup and rollback.':
+    'На время настройки и отката автоматически включается режим обслуживания. Оповещения приостановлены.',
   'Custom SSH settings detected. Skip SSH restrictions or review the server configuration.':
     'Обнаружены нестандартные настройки SSH. Отключите ограничения в профиле или проверьте конфигурацию сервера.',
   'SSH password sign-in disabled': 'Вход по паролю через SSH отключён',

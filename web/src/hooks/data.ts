@@ -3,7 +3,7 @@ import { QueryClient, useQuery } from '@tanstack/react-query'
 import { services as api, isLive } from '@/services/api'
 import type { Range, Row } from '@/types'
 import { useSetting } from '@/stores/preferences'
-import { running } from '@/services/api/setup'
+import { running, type SetupJob } from '@/services/api/setup'
 
 export const client = new QueryClient({
   defaultOptions: { queries: { staleTime: Infinity, retry: 1, gcTime: 120000, throwOnError: true } },
@@ -21,10 +21,22 @@ export function useHistory(range: Range, id?: string, enabled = true) {
 }
 export const useTraffic = (id: string) =>
   useQuery({ queryKey: ['metrics', 'traffic', id], queryFn: () => api.metrics.traffic(id) })
+function setupState(jobs: SetupJob[]) {
+  return jobs.map(({ plan, status }) => [plan.id, plan.serverId, status].join(':')).join(',')
+}
 export const useSetup = (server?: string, enabled = true) =>
   useQuery({
     queryKey: ['setup', server],
-    queryFn: () => api.setup.list(server),
+    queryFn: async ({ client, queryKey }) => {
+      const result = await api.setup.list(server)
+      const previous = client.getQueryData<typeof result>(queryKey)
+      // Refresh badges and alarms on job transitions even at long metric intervals.
+      if (setupState(previous?.jobs ?? []) !== setupState(result.jobs)) {
+        for (const key of ['metrics', 'servers', 'events'])
+          void client.invalidateQueries({ queryKey: [key] })
+      }
+      return result
+    },
     staleTime: 0,
     throwOnError: false,
     enabled,
@@ -62,17 +74,6 @@ export function useStream() {
   // The in-browser demo advances pending jobs even after the report closes.
   // In API mode the worker owns the job. Poll its history independently so
   // high-frequency metrics never refetch the entire list on every tick.
-  const setup = useSetup(undefined, !isLive)
-  // Show a newly enrolled node as soon as its report links to it, even
-  // when the user selected a long monitoring refresh interval.
-  const registered = setup.data?.jobs
-    .filter((j) => j.plan.serverId && j.plan.steps.includes('agent'))
-    .map((j) => j.plan.serverId)
-    .join(',')
-  useEffect(() => {
-    if (!registered) return
-    for (const key of ['metrics', 'servers', 'events'])
-      void client.invalidateQueries({ queryKey: [key] })
-  }, [registered])
+  useSetup(undefined, !isLive)
   useEffect(() => api.metrics.subscribe(interval, tick), [interval, zone])
 }

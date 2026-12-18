@@ -310,6 +310,11 @@ function Progress({ job }: { job: SetupJob }) {
           <i style={{ width: percent + '%' }} />
         </div>
         <Steps plan={job.plan} job={job} />
+        {active && (
+          <p className="muted text-xs">
+            {t('Automatic maintenance pauses alerts during setup and rollback.')}
+          </p>
+        )}
         {job.cause && job.cause !== job.problem && <p>{t(problem(job.cause))}</p>}
         {active && job.restoreBy ? (
           <p className="warning">

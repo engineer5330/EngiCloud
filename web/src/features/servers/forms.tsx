@@ -361,6 +361,9 @@ export function QuotaFields({ quota, onChange }: { quota: Quota; onChange: (q: Q
 export function ServerForm({ server, modal = false }: { server: Server; modal?: boolean }) {
   const t = useT(),
     check = useNameCheck()
+  const maintenanceLabel = t(
+    server.setupMaintenance ? 'Keep maintenance mode on after setup' : 'Maintenance mode',
+  )
   const [data, set] = useState<ServerConfig>(server)
   const [saving, busy] = useState(false)
   const patch = (p: Partial<ServerConfig>) => set({ ...data, ...p })
@@ -393,9 +396,9 @@ export function ServerForm({ server, modal = false }: { server: Server; modal?: 
         />
       </div>
       <div className="setting-row">
-        {t('Maintenance mode')}
+        {maintenanceLabel}
         <Switch
-          label={t('Maintenance mode')}
+          label={maintenanceLabel}
           checked={data.maintenance}
           onChange={(maintenance) => patch({ maintenance })}
         />

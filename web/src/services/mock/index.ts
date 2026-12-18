@@ -96,32 +96,45 @@ export function createMock(): Services {
     save({ servers: [server, ...db.servers], next: seed + 1, events: [event, ...db.events] })
     return server
   }
+  function displayServer(server: Server): Server {
+    const setupMaintenance = db.jobs?.some((j) => running(j) && j.plan.serverId === server.id) ?? false
+    const status =
+      server.maintenance || setupMaintenance
+        ? 'maintenance'
+        : server.offlineAt
+          ? 'offline'
+          : db.events.some((e) => e.serverId === server.id && e.status !== 'resolved')
+            ? 'warning'
+            : 'online'
+    return { ...server, setupMaintenance, status }
+  }
   return {
     setup: setupSimulation(
       () => db,
-      (jobs) => save({ jobs }),
+      (jobs) => {
+        const active = new Set(jobs.filter(running).map((j) => j.plan.serverId))
+        const events = db.events.map((e): Incident =>
+          active.has(e.serverId) && e.status !== 'resolved'
+            ? { ...e, status: 'resolved', ended: Date.now() }
+            : e,
+        )
+        save({ jobs, events })
+      },
       (info, target, release) =>
         create({ ...info, os: 'Ubuntu ' + release + ' LTS', arch: 'x86_64' }, target.ip),
     ),
     servers: {
       async list() {
-        return db.servers
+        return db.servers.map(displayServer)
       },
       async create(info) {
         return create(info)
       },
       async update(id, config) {
         const old = get(id)
-        const status = config.maintenance
-          ? 'maintenance'
-          : old.offlineAt
-            ? 'offline'
-            : old.seed === 2
-              ? 'warning'
-              : 'online'
-        const server: Server = { ...old, ...config, status }
+        const server: Server = { ...old, ...config, status: old.status, setupMaintenance: undefined }
         save({ servers: db.servers.map((s) => (s.id === id ? server : s)) })
-        return server
+        return displayServer(server)
       },
       async remove(id) {
         get(id)

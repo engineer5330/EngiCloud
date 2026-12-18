@@ -41,3 +41,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS busy_name ON setup_jobs(name) WHERE active=1;
 CREATE UNIQUE INDEX IF NOT EXISTS busy_server ON setup_jobs(server) WHERE active=1;
 CREATE UNIQUE INDEX IF NOT EXISTS busy_host ON setup_jobs(json_extract(report,'$.plan.fingerprint')) WHERE active=1;
 CREATE INDEX IF NOT EXISTS setup_recent ON setup_jobs(started);
+
+-- A new agent enrolls with the job ID before the worker returns its server ID.
+CREATE VIEW IF NOT EXISTS setup_maintenance AS
+    SELECT COALESCE(server,id) AS server FROM setup_jobs WHERE active=1;
