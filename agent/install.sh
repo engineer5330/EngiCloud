@@ -1,7 +1,8 @@
 #!/bin/sh
 # Rendered with the release's agent digests by deploy/runtime.sh.
 set -eu
-base=https://panel.example.invalid/projects/engicloud
+base=https://@ENGICLOUD_DOMAIN@/projects/engicloud
+case "$base" in *@*) echo 'Installer requires deployment configuration' >&2; exit 1 ;; esac
 test "$(id -u)" = 0 || { echo 'Run as root' >&2; exit 1; }
 test "$(uname)" = Linux && test -d /run/systemd/system || { echo 'Linux with systemd required' >&2; exit 1; }
 version=$(systemctl --version | awk 'NR==1 {print $2}')

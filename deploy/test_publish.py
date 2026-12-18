@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -30,6 +31,7 @@ class SourceTest(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 run.assert_not_called()
 
+    @patch.dict(os.environ, ENGICLOUD_DOMAIN='panel.example.org', ENGICLOUD_SSH_TARGET='demo')
     def test_site_archive_uses_release_root_without_local_files(self):
         with tempfile.TemporaryDirectory() as base:
             repo = Path(base)
@@ -52,6 +54,8 @@ class SourceTest(unittest.TestCase):
 
             def invoke(command, **kwargs):
                 if command[0] == 'ssh':
+                    self.assertEqual(command[-2], 'demo')
+                    self.assertTrue(command[-1].endswith(' panel.example.org'))
                     received.append(kwargs['input'])
                     return
                 return run(command, **kwargs)

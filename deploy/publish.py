@@ -6,7 +6,9 @@ import re
 import shlex
 import subprocess
 
-REPO = 'https://github.com/engineer5330/EngiCloud.git'
+import settings
+
+REPO = 'origin'
 HERE = Path(__file__).resolve().parent
 
 
@@ -35,8 +37,8 @@ def main():
         print(f'Publishing EngiCloud {action}', flush=True)
 
     installer = (HERE / 'activate.py').read_text()
-    command = shlex.join(['python3', '-c', installer, action])
-    subprocess.run(['ssh', '-o', 'ConnectTimeout=20', 'example-host', command], input=payload, check=True)
+    command = shlex.join(['python3', '-c', installer, action, settings.domain()])
+    subprocess.run(['ssh', '-o', 'ConnectTimeout=20', settings.name('ENGICLOUD_SSH_TARGET'), command], input=payload, check=True)
 
 
 if __name__ == '__main__':

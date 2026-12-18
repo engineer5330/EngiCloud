@@ -8,9 +8,23 @@ import subprocess
 import sys
 import tarfile
 
+import settings
+
 HERE = Path(__file__).resolve().parent
 PAYLOAD = ('engicloud-core', 'downloads/install.sh', 'downloads/engicloud-agent-x86_64',
            'downloads/engicloud-agent-aarch64', 'revision.txt')
+
+
+def add_template(archive, path, name, values):
+    content = path.read_bytes()
+    for key, value in values.items():
+        marker = f'@{key}@'.encode()
+        if content.count(marker) != 1:
+            raise SystemExit(f'Expected one {marker.decode()} in {name}')
+        content = content.replace(marker, value.encode())
+    item = tarfile.TarInfo(name)
+    item.size = len(content)
+    archive.addfile(item, io.BytesIO(content))
 
 
 def main():
@@ -18,15 +32,23 @@ def main():
     revision = (path / 'revision.txt').read_text().strip()
     if not re.fullmatch('[0-9a-f]{40}', revision):
         raise SystemExit('Invalid release revision')
+    domain = settings.domain()
+    host = settings.name('ENGICLOUD_SSH_TARGET')
+    network = settings.name('ENGICLOUD_PROXY_NETWORK')
+    fields = {'ENGICLOUD_DOMAIN': domain}
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w:gz', format=tarfile.USTAR_FORMAT) as archive:
         for name in PAYLOAD:
-            archive.add(path / name, arcname=name, recursive=False)
-        for name in ('compose.yaml', 'Caddyfile'):
-            archive.add(HERE / name, arcname=name, recursive=False)
+            if name == 'downloads/install.sh':
+                add_template(archive, path / name, name, fields)
+            else:
+                archive.add(path / name, arcname=name, recursive=False)
+        add_template(archive, HERE / 'Caddyfile', 'Caddyfile', fields)
+        add_template(archive, HERE / 'compose.yaml', 'compose.yaml',
+                     dict(fields, ENGICLOUD_PROXY_NETWORK=network))
     remote = (HERE / 'install_runtime.py').read_text()
-    command = shlex.join(['python3', '-c', remote, revision])
-    subprocess.run(['ssh', '-o', 'ConnectTimeout=20', 'example-host', command], input=buf.getvalue(), check=True)
+    command = shlex.join(['python3', '-c', remote, revision, domain])
+    subprocess.run(['ssh', '-o', 'ConnectTimeout=20', host, command], input=buf.getvalue(), check=True)
 
 
 if __name__ == '__main__':

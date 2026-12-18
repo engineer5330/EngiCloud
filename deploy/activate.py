@@ -48,6 +48,7 @@ def link(name, destination):
 
 
 def check(folder):
+    domain = sys.argv[2]
     html = (folder / 'index.html').read_bytes()
     script = re.search(rb'src="(/projects/engicloud/assets/[\w.-]+\.js)"', html)
     if not script:
@@ -56,8 +57,8 @@ def check(folder):
     for url, expected in [(PREFIX, html), (PREFIX+'servers/de-01', html),
                           (asset, (folder / asset.removeprefix(PREFIX)).read_bytes())]:
         result = subprocess.check_output([
-            'curl', '-fsS', '--max-time', '15', '--resolve', 'panel.example.invalid:443:127.0.0.1',
-            'https://panel.example.invalid' + url
+            'curl', '-fsS', '--max-time', '15', '--resolve', f'{domain}:443:127.0.0.1',
+            f'https://{domain}' + url
         ])
         if result != expected:
             raise RuntimeError('Origin returned an unexpected response for ' + url)

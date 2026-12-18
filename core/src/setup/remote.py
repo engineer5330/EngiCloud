@@ -1050,6 +1050,9 @@ def restore(job=None):
 
 
 def agent(params):
+    domain = params.get("domain", "")
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    require(len(domain) <= 253 and re.fullmatch(rf"{label}(?:\.{label})+", domain), "agent")
     token = params["token"]
     require(re.fullmatch("[a-f0-9]{64}", token), "invalid")
     if not shutil.which("curl"):
@@ -1058,7 +1061,7 @@ def agent(params):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "installer"
         run("curl", "-fsS", "--max-time", "45", "-o", str(path),
-            "https://panel.example.invalid/projects/engicloud/install/install.sh", seconds=50, error="agent")
+            f"https://{domain}/projects/engicloud/install/install.sh", seconds=50, error="agent")
         require(hashlib.sha256(path.read_bytes()).hexdigest() == params["sha256"], "agent")
         run("/bin/sh", str(path), data=(token + "\n").encode(), seconds=140, error="agent")
 

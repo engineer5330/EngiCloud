@@ -11,7 +11,7 @@ import { useT } from '@/locales'
 import { copy, reportError } from '@/utils/actions'
 import { services, isLive } from '@/services/api'
 import type { Enrollment } from '@/services/api/contracts'
-import { installCommand } from '@/services/api/install'
+import { installCommand, installerOrigin } from '@/services/api/install'
 import { refresh, useServers } from '@/hooks/data'
 import { openDialog, closeDialog } from '@/stores/dialogs'
 
@@ -124,7 +124,7 @@ function ConnectServer({ initial }: { initial: ServerInfo }) {
   const t = useT(),
     valid = useNameCheck()
   const [info, set] = useState(initial)
-  const [ticket, issued] = useState<Enrollment>()
+  const [ticket, issued] = useState<Pick<Enrollment, 'id' | 'expiresAt'> & { command: string }>()
   const [pending, busy] = useState(false)
   const [expired, expire] = useState(false)
   const servers = useServers()
@@ -139,9 +139,11 @@ function ConnectServer({ initial }: { initial: ServerInfo }) {
     if (pending || !services.servers.invite || !valid(info.name)) return
     busy(true)
     try {
+      const origin = installerOrigin()
       const invitation = await services.servers.invite(clean(info))
+      const command = installCommand(invitation, origin)
       expire(false)
-      issued(invitation)
+      issued({ id: invitation.id, expiresAt: invitation.expiresAt, command })
     } catch {
       reportError()
     } finally {
@@ -184,7 +186,7 @@ function ConnectServer({ initial }: { initial: ServerInfo }) {
               <p className="muted">
                 {t('Run once on the target server. Requires Linux, systemd 247+, curl and sudo.')}
               </p>
-              <code className="block-code">{installCommand(ticket)}</code>
+              <code className="block-code">{ticket.command}</code>
               <p className="notice">{t('The command is valid for 10 minutes. Keep it private.')}</p>
               <div className="row wrap" role="status">
                 <LoaderCircle className="animate-spin accent" />
@@ -197,7 +199,7 @@ function ConnectServer({ initial }: { initial: ServerInfo }) {
             {expired ? (
               <Submit busy={pending}>{t('Get new command')}</Submit>
             ) : (
-              <Button variant="default" onClick={() => copy(installCommand(ticket))}>
+              <Button variant="default" onClick={() => copy(ticket.command)}>
                 <Copy />
                 {t('Copy command')}
               </Button>

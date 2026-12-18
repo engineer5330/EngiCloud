@@ -1,11 +1,10 @@
 //! Outbound SSH only. No interactive shell, arbitrary exec, PTY, forwarding or local key lookup.
-use super::model::*;
+use super::{model::*, worker::Action};
 use russh::{
     client,
     keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
     ChannelMsg, Disconnect,
 };
-use serde::Serialize;
 use std::{
     sync::{Arc, OnceLock},
     time::Duration,
@@ -110,9 +109,14 @@ impl Session {
         &self,
         target: &Target,
         access: &Access,
-        action: &impl Serialize,
+        action: &Action,
     ) -> Outcome<serde_json::Value> {
-        const LOADER: &str = r#"/usr/bin/python3 -I -c 'import sys,json;print("EC_READY",flush=True);program,request=json.load(sys.stdin);exec(compile(program,"engicloud","exec"))' "$SSH_CONNECTION""#;
+        const LOADER: &str = r#"/usr/bin/python3 -I -c 'import sys,json;print("EC_READY",flush=True);program,request,domain=json.load(sys.stdin);request["domain"]=domain;exec(compile(program,"engicloud","exec"))' "$SSH_CONNECTION""#;
+        let domain = if matches!(action, Action::Agent { .. }) {
+            std::env::var("ENGICLOUD_DOMAIN").map_err(|_| Problem::Invalid)?
+        } else {
+            String::new()
+        };
         let prefix = if target.user == "root" {
             ""
         } else if access.sudo_password.is_empty() {
@@ -148,6 +152,7 @@ impl Session {
                         let input = Zeroizing::new(serde_json::to_vec(&(
                             include_str!("remote.py"),
                             action,
+                            &domain,
                         ))?);
                         channel
                             .data(input.as_slice())

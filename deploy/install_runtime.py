@@ -68,9 +68,10 @@ def worker_ready():
 
 
 def check(stage):
+    domain = sys.argv[2]
     for _ in range(15):
-        args = ['curl', '-fsS', '--max-time', '5', '--resolve', 'panel.example.invalid:443:127.0.0.1']
-        base = 'https://panel.example.invalid/projects/engicloud/'
+        args = ['curl', '-fsS', '--max-time', '5', '--resolve', f'{domain}:443:127.0.0.1']
+        base = f'https://{domain}/projects/engicloud/'
         try:
             status = json.loads(subprocess.check_output(args + [base + 'api/v1/session']))
             script = subprocess.check_output(args + [base + 'install/install.sh'])

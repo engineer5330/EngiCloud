@@ -20,6 +20,19 @@ def chain(name, words):
 
 
 class RemotePolicyTest(unittest.TestCase):
+    def test_enrollment_requires_configured_host_before_download(self):
+        with patch.object(vps, 'run') as run:
+            for domain in ('', 'a.b/path', 'a@b.example', 'a.b:80'):
+                with self.assertRaisesRegex(vps.Failure, 'agent'):
+                    vps.agent(dict(domain=domain, token='a' * 64))
+            run.assert_not_called()
+        with patch.object(vps, 'run') as run, patch.object(vps.shutil, 'which', return_value='curl'), \
+                patch.object(vps.Path, 'read_bytes', return_value=b'installer'):
+            vps.agent(dict(domain='panel.example.org', token='a' * 64,
+                           sha256=vps.hashlib.sha256(b'installer').hexdigest()))
+            self.assertIn('https://panel.example.org/projects/engicloud/install/install.sh',
+                          run.call_args_list[0].args)
+
     def test_unknown_ufw_state_never_counts_as_disabled(self):
         with (patch.object(vps.shutil, 'which', return_value='/usr/sbin/ufw') as which,
               patch.object(vps, 'run') as cmd):

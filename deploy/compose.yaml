@@ -36,6 +36,7 @@ services:
       core: 0
     environment:
       ENGICLOUD_SSH_SOCKET: /ipc/ssh.sock
+      ENGICLOUD_DOMAIN: "@ENGICLOUD_DOMAIN@"
       ENGICLOUD_SSH_HOST_ADDRESSES: /ipc/host-addresses
       ENGICLOUD_SSH_ALLOW: ${ENGICLOUD_SSH_ALLOW:-}
       ENGICLOUD_SSH_EXCLUDE: ${ENGICLOUD_SSH_EXCLUDE:-}
@@ -70,4 +71,4 @@ networks:
     internal: true
   proxy:
     external: true
-    name: example-proxy
+    name: "@ENGICLOUD_PROXY_NETWORK@"
