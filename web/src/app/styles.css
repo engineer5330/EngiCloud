@@ -2,6 +2,7 @@
 @import './shell.css';
 @import './dashboard.css';
 @import './pages.css';
+@import './setup.css';
 @import './responsive.css';
 
 @theme {

@@ -14,7 +14,7 @@ pub struct Info {
     pub description: String,
 }
 impl Info {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty()
             || self.name.chars().count() > 48
             || self.country.len() != 2
@@ -39,15 +39,28 @@ pub struct Config {
     quota: metrics::Quota,
 }
 pub async fn issue(app: &App, info: Info) -> Result<Value> {
+    issue_for(app, info, None).await
+}
+
+pub async fn issue_for(app: &App, info: Info, setup: Option<&str>) -> Result<Value> {
     info.validate()?;
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM servers WHERE name=?)")
-        .bind(&info.name)
-        .fetch_one(&app.db)
-        .await?
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM servers WHERE name=?1)
+         OR EXISTS(SELECT 1 FROM setup_jobs WHERE active AND name=?1 AND id IS NOT ?2)",
+    )
+    .bind(&info.name)
+    .bind(setup)
+    .fetch_one(&mut *tx)
+    .await?
     {
         return Err(Failure(StatusCode::CONFLICT));
     }
-    let id = secret()[..24].to_string();
+    // A new node uses its random setup ID, so crash recovery can safely
+    // revoke an invitation or link the exact node without matching on name.
+    let id = setup
+        .map(str::to_owned)
+        .unwrap_or_else(|| secret()[..24].to_string());
     let token = secret();
     let expires = now() + 600_000;
     let config = Config {
@@ -65,8 +78,9 @@ pub async fn issue(app: &App, info: Info) -> Result<Value> {
         .bind(&id)
         .bind(serde_json::to_string(&config)?)
         .bind(expires)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(json!({"id":id,"token":token,"expiresAt":expires,"sha256":app.installer}))
 }
 pub async fn invite(State(app): State<App>, Json(info): Json<Info>) -> Result<Json<Value>> {
@@ -92,6 +106,16 @@ pub async fn enroll(
     let id: String = row.get("id");
     let config: &str = row.get("config");
     let cfg: Config = serde_json::from_str(config)?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM setup_jobs WHERE active AND name=? AND id<>?)",
+    )
+    .bind(&cfg.info.name)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(Failure(StatusCode::CONFLICT));
+    }
     let key = secret();
     sqlx::query("INSERT INTO servers(id,name,digest,config,report,since,updated,previous_cpu) VALUES(?,?,?,?,?,?,?,?)")
         .bind(&id).bind(cfg.info.name).bind(digest(&key)).bind(config).bind(serde_json::to_string(&r)?)
@@ -227,6 +251,7 @@ pub async fn sweep(app: &App, prune: bool) -> Result<()> {
             sqlx::query(q).bind(at).execute(&mut *tx).await?;
         }
         for (q, days) in [
+            ("DELETE FROM setup_jobs WHERE active=0 AND updated<?", 90),
             ("DELETE FROM samples WHERE time<?", 30),
             ("DELETE FROM traffic WHERE time<?", 65),
             ("DELETE FROM events WHERE ended<?", 90),
@@ -297,7 +322,12 @@ pub async fn update(
 ) -> Result<StatusCode> {
     cfg.info.validate()?;
     cfg.quota.validate()?;
-    let mut tx = app.db.begin().await?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM setup_jobs WHERE active AND name=? AND server IS NOT ? AND id<>?)")
+        .bind(&cfg.info.name).bind(&id).bind(&id).fetch_one(&mut *tx).await? {
+        return Err(Failure(StatusCode::CONFLICT));
+    }
     sqlx::query("UPDATE servers SET name=?,config=? WHERE id=? RETURNING id")
         .bind(&cfg.info.name)
         .bind(serde_json::to_string(&cfg)?)
@@ -316,10 +346,20 @@ pub async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 pub async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM setup_jobs j JOIN servers s ON s.id=? WHERE j.active=1 AND (j.server=s.id OR j.name=s.name))")
+        .bind(&id).fetch_one(&mut *tx).await? {
+        return Err(Failure(StatusCode::CONFLICT))
+    }
+    sqlx::query("DELETE FROM setup_jobs WHERE server=?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM servers WHERE id=? RETURNING id")
         .bind(id)
-        .fetch_one(&app.db)
+        .fetch_one(&mut *tx)
         .await?;
+    tx.commit().await?;
     app.notify();
     Ok(StatusCode::NO_CONTENT)
 }

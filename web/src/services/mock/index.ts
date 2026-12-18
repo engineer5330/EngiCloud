@@ -1,10 +1,13 @@
+import { setupSimulation } from './setup'
+import { running, type SetupJob } from '../api/setup'
 import type { Services } from '../api/contracts'
-import type { Incident, Server, Settings, Traffic } from '@/types'
+import type { Incident, Server, ServerInfo, Settings, Traffic } from '@/types'
 import { defaults, models, seedEvents, seedServers } from './seed'
 import { history, snapshot, volume } from './simulator'
 import { boundaries, report } from './periods'
 
 interface Database {
+  jobs?: SetupJob[]
   servers: Server[]
   events: Incident[]
   settings: Settings
@@ -60,43 +63,52 @@ export function createMock(): Services {
   } catch {
     /* Session only. */
   }
+  function create(info: ServerInfo, address?: string) {
+    const seed = db.next
+    const created = Date.now()
+    now = created
+    const server: Server = {
+      ...info,
+      id: 'node-' + seed,
+      seed,
+      ip: address ?? '192.0.2.' + (100 + (seed % 154)),
+      ram: 16,
+      disk: 320,
+      cores: 4,
+      model: info.arch === 'aarch64' ? 'Ampere Altra' : models[seed % 4],
+      frequency: 2.8,
+      status: 'online',
+      since: created,
+      boot: created,
+      notifications: true,
+      quota: { gb: 10000, day: 1, direction: 'total' },
+      maintenance: false,
+    }
+    const event: Incident = {
+      id: 'connected-' + seed,
+      serverId: server.id,
+      type: 'online',
+      severity: 'info',
+      started: created,
+      ended: created,
+      status: 'resolved',
+    }
+    save({ servers: [server, ...db.servers], next: seed + 1, events: [event, ...db.events] })
+    return server
+  }
   return {
+    setup: setupSimulation(
+      () => db,
+      (jobs) => save({ jobs }),
+      (info, target, release) =>
+        create({ ...info, os: 'Ubuntu ' + release + ' LTS', arch: 'x86_64' }, target.ip),
+    ),
     servers: {
       async list() {
         return db.servers
       },
       async create(info) {
-        const seed = db.next
-        const created = Date.now()
-        now = created
-        const server: Server = {
-          ...info,
-          id: 'node-' + seed,
-          seed,
-          ip: '192.0.2.' + (100 + (seed % 154)),
-          ram: 16,
-          disk: 320,
-          cores: 4,
-          model: info.arch === 'aarch64' ? 'Ampere Altra' : models[seed % 4],
-          frequency: 2.8,
-          status: 'online',
-          since: created,
-          boot: created,
-          notifications: true,
-          quota: { gb: 10000, day: 1, direction: 'total' },
-          maintenance: false,
-        }
-        const event: Incident = {
-          id: 'connected-' + seed,
-          serverId: server.id,
-          type: 'online',
-          severity: 'info',
-          started: created,
-          ended: created,
-          status: 'resolved',
-        }
-        save({ servers: [server, ...db.servers], next: seed + 1, events: [event, ...db.events] })
-        return server
+        return create(info)
       },
       async update(id, config) {
         const old = get(id)
@@ -113,7 +125,9 @@ export function createMock(): Services {
       },
       async remove(id) {
         get(id)
+        if (db.jobs?.some((j) => j.plan.serverId === id && running(j))) throw new Error('busy')
         save({
+          jobs: db.jobs?.filter((j) => j.plan.serverId !== id),
           servers: db.servers.filter((s) => s.id !== id),
           events: db.events.filter((e) => e.serverId !== id),
         })

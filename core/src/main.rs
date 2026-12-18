@@ -1,6 +1,7 @@
 mod auth;
 mod metrics;
 mod nodes;
+mod setup;
 
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, Request, State},
@@ -79,6 +80,7 @@ struct App {
     login: Arc<Mutex<i64>>,
     changes: watch::Sender<u64>,
     installer: String,
+    provision: setup::Manager,
 }
 impl App {
     fn notify(&self) {
@@ -106,6 +108,7 @@ impl App {
             login: Default::default(),
             changes: watch::channel(0).0,
             installer,
+            provision: setup::Manager::new(env::var_os("ENGICLOUD_SSH_SOCKET").map(PathBuf::from)),
         };
         if !auth::configured(&app).await? && !app.setup.exists() {
             use std::{io::Write, os::unix::fs::OpenOptionsExt};
@@ -126,6 +129,7 @@ fn router(app: App) -> Router {
         .route("/password", put(auth::password))
         .route("/settings", put(auth::save))
         .route("/enrollments", post(nodes::invite))
+        .merge(setup::routes())
         .route("/servers/{id}", put(nodes::update).delete(nodes::remove))
         .route("/state", get(nodes::state))
         .route("/history", get(metrics::history))
@@ -146,6 +150,9 @@ fn router(app: App) -> Router {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
+    if env::args().nth(1).as_deref() == Some("ssh-worker") {
+        return setup::serve().await;
+    }
     let dir = env::var("ENGICLOUD_DATA").unwrap_or_else(|_| "/data".into());
     let script = env::var("ENGICLOUD_INSTALLER")
         .unwrap_or_else(|_| "/runtime/current/downloads/install.sh".into());
@@ -169,6 +176,7 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", invite["token"].as_str().unwrap());
         return Ok(());
     }
+    setup::recover(&app).await?;
     let addr = env::var("ENGICLOUD_BIND").unwrap_or_else(|_| "0.0.0.0:8081".into());
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let worker = app.clone();
@@ -178,6 +186,7 @@ async fn main() -> anyhow::Result<()> {
             if let Err(e) = nodes::sweep(&worker, ticks == 0).await {
                 eprintln!("cleanup: {e:?}")
             }
+            worker.provision.expire().await;
             tokio::time::sleep(Duration::from_secs(5)).await;
             ticks = (ticks + 1) % 720;
         }

@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from 'react'
+import { SetupHistory } from '@/features/setup/Report'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowDown,
@@ -327,6 +328,7 @@ export function ServerList({ page = false }: { page?: boolean }) {
           <AddButton />
         </div>
       )}
+      {page && <SetupHistory />}
       <div className="toolbar">
         {!page && title}
         <div className="tools">

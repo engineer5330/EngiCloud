@@ -1,5 +1,6 @@
 import type { Series, Server, Settings, Snapshot, TrafficReport, Incident } from '@/types'
 import type { Enrollment, Services } from './contracts'
+import type { HostCheck, SetupPlan, SetupJob } from './setup'
 import { defaults } from '../defaults'
 
 interface Session {
@@ -40,6 +41,18 @@ export function createApi(api: string): Services {
       clear()
       window.location.replace(import.meta.env.BASE_URL + 'login')
     }
+    if (!response.ok && path.startsWith('/setup')) {
+      const problem: unknown = await response.json().catch(() => null)
+      if (
+        problem &&
+        typeof problem === 'object' &&
+        'error' in problem &&
+        typeof problem.error === 'string'
+      ) {
+        throw new Error(problem.error)
+      }
+      throw new Error(response.status === 404 ? 'disabled' : 'internal')
+    }
     if (!response.ok) throw new Error(String(response.status))
     return response.status === 204 ? (undefined as T) : response.json()
   }
@@ -49,6 +62,22 @@ export function createApi(api: string): Services {
     }))
   }
   return {
+    setup: {
+      async list(server) {
+        try {
+          return await request<{ available: boolean; jobs: SetupJob[] }>(
+            '/setup' + (server ? '?server=' + encodeURIComponent(server) : ''),
+          )
+        } catch (e) {
+          if (e instanceof Error && e.message === 'disabled') return { available: false, jobs: [] }
+          throw e
+        }
+      },
+      key: (target, password) => request<HostCheck>('/setup/key', 'POST', { target, password }),
+      preview: (input) => request<SetupPlan>('/setup/preview', 'POST', input),
+      apply: (id) => request<SetupJob>('/setup/' + encodeURIComponent(id) + '/apply', 'POST'),
+      cancel: (id) => request<void>('/setup/' + encodeURIComponent(id), 'DELETE'),
+    },
     servers: {
       async list() {
         return (await state()).servers
@@ -166,7 +195,8 @@ export function createApi(api: string): Services {
           window.location.replace(import.meta.env.BASE_URL + 'login')
         }
       },
-      changePassword: (password) => request('/password', 'PUT', { password }),
+      changePassword: (password, currentPassword) =>
+        request('/password', 'PUT', { password, currentPassword }),
     },
   }
 }

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { SetupHistory } from '@/features/setup/Report'
 import { Link, useParams } from '@tanstack/react-router'
 import { Settings2, Copy, Cpu, MemoryStick, HardDrive, Clock } from 'lucide-react'
 import { useRows, useHistory } from '@/hooks/data'
@@ -243,7 +244,12 @@ export default function Details() {
       {tab === 'Network' && <Network {...props} />}
       {tab === 'Storage' && <Storage {...props} />}
       {tab === 'System' && <System row={row} />}
-      {tab === 'Settings' && <ServerForm key={s.id} server={s} />}
+      {tab === 'Settings' && (
+        <>
+          <SetupHistory server={s} />
+          <ServerForm key={s.id} server={s} />
+        </>
+      )}
     </div>
   )
 }

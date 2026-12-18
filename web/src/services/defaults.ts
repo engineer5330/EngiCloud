@@ -1,6 +1,7 @@
 import type { Settings } from '@/types'
 
 export const defaults: Settings = {
+  setupProfiles: [],
   title: 'EngiCloud',
   locale: 'ru',
   timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,

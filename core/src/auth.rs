@@ -17,6 +17,37 @@ async fn valid(app: &App, key: &str) -> Result<bool> {
     )
 }
 const SESSION: &str = "x-engicloud-session";
+// Password changes and opening a fresh SSH challenge share the login limit.
+pub async fn reauthenticate(
+    app: &App,
+    pass: zeroize::Zeroizing<String>,
+) -> Result<tokio::sync::MutexGuard<'_, i64>> {
+    let mut next = app.login.try_lock().map_err(|_| SLOW)?;
+    if *next > now() {
+        return Err(SLOW);
+    }
+    *next = now() + 1500;
+    if pass.len() > 256 {
+        return Err(Failure(StatusCode::FORBIDDEN));
+    }
+    let stored: String = sqlx::query_scalar("SELECT password FROM owner WHERE id=1")
+        .fetch_one(&app.db)
+        .await?;
+    let valid = tokio::task::spawn_blocking(move || {
+        PasswordHash::new(&stored).is_ok_and(|p| {
+            Argon2::default()
+                .verify_password(pass.as_bytes(), &p)
+                .is_ok()
+        })
+    })
+    .await
+    .map_err(|_| INTERNAL)?;
+    if !valid {
+        return Err(Failure(StatusCode::FORBIDDEN));
+    }
+    *next = 0;
+    Ok(next)
+}
 pub async fn guard(State(app): State<App>, request: Request, next: Next) -> Result<Response> {
     let key = header(request.headers(), SESSION)?;
     if !valid(&app, &key).await? {
@@ -120,18 +151,26 @@ pub async fn login(State(app): State<App>, Json(input): Json<Credentials>) -> Re
     Ok(Json(json!({"session":key})))
 }
 pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<StatusCode> {
+    app.provision.discard(&header(&h, SESSION)?).await;
     sqlx::query("DELETE FROM sessions WHERE digest=?")
         .bind(header(&h, SESSION)?)
         .execute(&app.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PasswordChange {
+    current_password: zeroize::Zeroizing<String>,
+    password: String,
+}
 pub async fn password(
     State(app): State<App>,
     h: HeaderMap,
-    Json(input): Json<Credentials>,
+    data: std::result::Result<Json<PasswordChange>, axum::extract::rejection::JsonRejection>,
 ) -> Result<StatusCode> {
-    let _lock = app.login.try_lock().map_err(|_| SLOW)?;
+    let Json(input) = data.map_err(|_| BAD)?;
+    let _lock = reauthenticate(&app, input.current_password).await?;
     let key = header(&h, SESSION)?;
     if !valid(&app, &key).await? {
         return Err(DENIED);
@@ -147,6 +186,7 @@ pub async fn password(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.provision.clear().await;
     Ok(StatusCode::NO_CONTENT)
 }
 pub async fn save(State(app): State<App>, Json(mut prefs): Json<Value>) -> Result<StatusCode> {
@@ -156,6 +196,9 @@ pub async fn save(State(app): State<App>, Json(mut prefs): Json<Value>) -> Resul
         .and_then(|s| s.parse::<chrono_tz::Tz>().ok())
         .is_none()
         || !matches!(prefs["locale"].as_str(), Some("ru" | "en"))
+        || prefs
+            .get("setupProfiles")
+            .is_some_and(|v| !setup::valid_templates(v))
         || !(1..=3600).contains(&prefs["interval"].as_u64().unwrap_or_default())
         || ["cpu", "memory", "disk"]
             .iter()
@@ -176,6 +219,7 @@ pub async fn save(State(app): State<App>, Json(mut prefs): Json<Value>) -> Resul
                 | "compact"
                 | "collapsed"
                 | "view"
+                | "setupProfiles"
                 | "privacy"
                 | "delay"
                 | "cpu"

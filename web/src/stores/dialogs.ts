@@ -1,6 +1,12 @@
 import { create } from 'zustand'
-import type { Server } from '@/types'
-type Dialog = { type: 'add' | 'search' } | { type: 'edit' | 'delete'; server: Server }
+import type { Server, ServerInfo } from '@/types'
+import type { SetupJob } from '@/services/api/setup'
+type Dialog =
+  | { type: 'add'; initial?: ServerInfo }
+  | { type: 'search' }
+  | { type: 'edit' | 'delete'; server: Server }
+  | { type: 'setup'; initial?: ServerInfo; server?: Server; retry?: SetupJob; firewallOnly?: boolean }
+  | { type: 'report'; id: string; serverId?: string }
 export const useDialogs = create<{ dialog?: Dialog }>(() => ({}))
 export const openDialog = (dialog: Dialog) => useDialogs.setState({ dialog })
 export const closeDialog = () => useDialogs.setState({ dialog: undefined })

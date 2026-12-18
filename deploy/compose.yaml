@@ -11,10 +11,38 @@ services:
       - no-new-privileges:true
     mem_limit: 96m
     pids_limit: 48
+    ulimits:
+      core: 0
+    environment:
+      ENGICLOUD_SSH_SOCKET: /ipc/ssh.sock
     volumes:
       - ./private:/data
       - ./runtime:/runtime:ro
+      - ./ssh-ipc:/ipc:ro
     networks: [internal]
+  ssh-worker:
+    image: caddy:2.9
+    entrypoint: ["/runtime/current/engicloud-core", "ssh-worker"]
+    command: []
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 96m
+    pids_limit: 48
+    ulimits:
+      core: 0
+    environment:
+      ENGICLOUD_SSH_SOCKET: /ipc/ssh.sock
+      ENGICLOUD_SSH_HOST_ADDRESSES: /ipc/host-addresses
+      ENGICLOUD_SSH_ALLOW: ${ENGICLOUD_SSH_ALLOW:-}
+      ENGICLOUD_SSH_EXCLUDE: ${ENGICLOUD_SSH_EXCLUDE:-}
+    volumes:
+      - ./runtime:/runtime:ro
+      - ./ssh-ipc:/ipc
+    networks: [ssh-outbound]
   static:
     image: caddy:2.9
     restart: unless-stopped
@@ -37,6 +65,7 @@ services:
       proxy:
         aliases: [engicloud-static]
 networks:
+  ssh-outbound: {}
   internal:
     internal: true
   proxy:

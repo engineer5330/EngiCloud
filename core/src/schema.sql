@@ -27,3 +27,17 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS open_events ON events(server,type) WHERE ended IS NULL;
 CREATE INDEX IF NOT EXISTS recent_events ON events(started);
+
+CREATE TABLE IF NOT EXISTS ssh_hosts (
+    address TEXT PRIMARY KEY, fingerprint TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS setup_jobs (
+    id TEXT PRIMARY KEY, address TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
+    server TEXT, active INTEGER NOT NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL,
+    report TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS busy_address ON setup_jobs(address) WHERE active=1;
+CREATE UNIQUE INDEX IF NOT EXISTS busy_name ON setup_jobs(name) WHERE active=1;
+CREATE UNIQUE INDEX IF NOT EXISTS busy_server ON setup_jobs(server) WHERE active=1;
+CREATE UNIQUE INDEX IF NOT EXISTS busy_host ON setup_jobs(json_extract(report,'$.plan.fingerprint')) WHERE active=1;
+CREATE INDEX IF NOT EXISTS setup_recent ON setup_jobs(started);

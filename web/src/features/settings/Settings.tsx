@@ -269,10 +269,12 @@ function Account() {
       data = new FormData(form)
     if (data.get('first') !== data.get('second')) return toast.error(t('Passwords do not match'))
     try {
-      await services.auth.changePassword(String(data.get('first')))
+      await services.auth.changePassword(String(data.get('first')), String(data.get('current') ?? ''))
       form.reset()
       toast.success(t(isLive ? 'Password changed' : 'Password change simulated'))
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message === '403')
+        return toast.error(t('Check your dashboard password.'))
       reportError()
     }
   }
@@ -302,6 +304,18 @@ function Account() {
           )}
         </p>
         <form onSubmit={password} autoComplete="off">
+          {isLive && (
+            <Field label={t('Confirm your EngiCloud password')}>
+              <input type="text" hidden readOnly autoComplete="username" value={prefs.email} />
+              <input
+                name="current"
+                type="password"
+                autoComplete="current-password"
+                required
+                maxLength={256}
+              />
+            </Field>
+          )}
           <div className="form-grid">
             <Field label={t('New password')}>
               <input

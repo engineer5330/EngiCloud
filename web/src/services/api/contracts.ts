@@ -1,3 +1,4 @@
+import type { SetupService } from './setup'
 import type {
   Incident,
   Range,
@@ -44,9 +45,10 @@ export interface AuthService {
   available?(): boolean
   login(email: string, password: string, code?: string): Promise<void>
   logout(): void | Promise<void>
-  changePassword(password: string): Promise<void>
+  changePassword(password: string, currentPassword: string): Promise<void>
 }
 export interface Services {
+  setup: SetupService
   servers: ServerService
   metrics: MetricsService
   incidents: IncidentService

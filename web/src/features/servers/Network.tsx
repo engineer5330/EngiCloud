@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { AccessRules } from '@/features/setup/Report'
 import { toast } from 'sonner'
 import { useT, type Key } from '@/locales'
 import { useTraffic, refresh } from '@/hooks/data'
@@ -110,6 +111,7 @@ export default function Network({ row, points, range }: { row: Row; points?: Sam
         />
       </section>
       <Traffic server={server} now={m.time} />
+      <AccessRules server={server} />
     </div>
   )
 }

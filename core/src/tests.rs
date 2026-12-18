@@ -2,7 +2,14 @@ use super::*;
 use axum::body::{to_bytes, Body};
 use tower::ServiceExt;
 
-async fn call(app: &App, verb: &str, path: &str, token: &str, input: Value, status: u16) -> Value {
+pub(crate) async fn call(
+    app: &App,
+    verb: &str,
+    path: &str,
+    token: &str,
+    input: Value,
+    status: u16,
+) -> Value {
     let req = Request::builder()
         .uri(format!("/api/v1/{path}"))
         .method(verb)

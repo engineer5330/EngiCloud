@@ -4,12 +4,26 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import install_runtime
 
 
 class RuntimeArchiveTest(unittest.TestCase):
     revision = "a" * 40
+
+    def test_excludes_deployment_host_ipv4_and_ipv6(self):
+        interfaces = b'[{"addr_info":[{"local":"192.0.2.2"},{"local":"2001:db8:0:0::1"}]}]'
+        with patch.object(install_runtime.subprocess, 'check_output', return_value=interfaces):
+            self.assertEqual(install_runtime.host_addresses(), ['192.0.2.2', '2001:db8::1'])
+
+    def test_worker_check_does_not_trust_a_stale_socket(self):
+        with patch.object(install_runtime.socket, 'socket') as factory:
+            client = factory.return_value.__enter__.return_value
+            client.connect.side_effect = ConnectionRefusedError
+            self.assertFalse(install_runtime.worker_ready())
+            client.connect.side_effect = None
+            self.assertTrue(install_runtime.worker_ready())
 
     def payload(self, *, extra=None, bad_agent=False):
         archive = io.BytesIO()

@@ -109,6 +109,7 @@ export interface Incident {
   value?: number
 }
 export interface Settings {
+  setupProfiles: import('@/services/api/setup').SetupTemplate[]
   title: string
   locale: Locale
   timezone: string

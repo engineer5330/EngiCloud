@@ -1,3 +1,4 @@
+import { clean, useNameCheck } from './info'
 import { useState, useEffect, useRef, type FormEvent } from 'react'
 import { Check, Copy, LoaderCircle, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -25,8 +26,46 @@ const blank: ServerInfo = {
   arch: 'x86_64',
 }
 
-function InfoFields({ value, change }: { value: ServerInfo; change: (p: Partial<ServerInfo>) => void }) {
+export function InfoFields({
+  value,
+  change,
+  setup = false,
+}: {
+  value: ServerInfo
+  change: (p: Partial<ServerInfo>) => void
+  setup?: boolean
+}) {
   const t = useT()
+  const optional = (
+    <>
+      <Field label={t('Provider')}>
+        <input
+          required={!isLive && !setup}
+          maxLength={64}
+          pattern={setup ? undefined : '.*\\S.*'}
+          value={value.provider}
+          onChange={(e) => change({ provider: e.target.value })}
+        />
+      </Field>
+      <Field label={t('Tags')}>
+        <input
+          maxLength={140}
+          placeholder={t('Comma-separated tags')}
+          value={value.tags.join(',')}
+          onChange={(e) => change({ tags: e.target.value.split(',') })}
+        />
+      </Field>
+      <Field label={t('Description')} wide>
+        <textarea
+          rows={2}
+          maxLength={400}
+          placeholder={t('Optional')}
+          value={value.description}
+          onChange={(e) => change({ description: e.target.value })}
+        />
+      </Field>
+    </>
+  )
   return (
     <div className="form-grid">
       <Field label={t('Name')} wide>
@@ -50,60 +89,41 @@ function InfoFields({ value, change }: { value: ServerInfo; change: (p: Partial<
           onChange={(e) => change({ city: e.target.value })}
         />
       </Field>
-      <Field label={t('Provider')}>
-        <input
-          required={!isLive}
-          maxLength={64}
-          pattern=".*\S.*"
-          value={value.provider}
-          onChange={(e) => change({ provider: e.target.value })}
-        />
-      </Field>
-      <Field label={t('Tags')}>
-        <input
-          maxLength={140}
-          placeholder={t('Comma-separated tags')}
-          value={value.tags.join(',')}
-          onChange={(e) => change({ tags: e.target.value.split(',') })}
-        />
-      </Field>
-      <Field label={t('Description')} wide>
-        <textarea
-          rows={2}
-          maxLength={400}
-          placeholder={t('Optional')}
-          value={value.description}
-          onChange={(e) => change({ description: e.target.value })}
-        />
-      </Field>
+      {setup ? (
+        <details className="setup-extra col-span-full">
+          <summary>{t('Provider, tags and description')}</summary>
+          <div className="form-grid">{optional}</div>
+        </details>
+      ) : (
+        optional
+      )}
     </div>
   )
 }
-function clean<T extends ServerInfo>(v: T) {
-  return {
-    ...v,
-    name: v.name.trim(),
-    provider: v.provider.trim(),
-    city: v.city.trim(),
-    tags: [...new Set(v.tags.map((s) => s.trim()).filter(Boolean))],
-  }
+export function AddServer({ initial = blank }: { initial?: ServerInfo }) {
+  return isLive ? <ConnectServer initial={initial} /> : <DemoAddServer initial={initial} />
 }
-function useNameCheck() {
-  const { data } = useServers(),
-    t = useT()
-  return (name: string, id?: string) => {
-    const valid = !data?.some((s) => s.id !== id && s.name.toLowerCase() === name.trim().toLowerCase())
-    if (!valid) toast.error(t('Enter a unique server name'))
-    return valid
-  }
+function SetupChoice({ info }: { info: ServerInfo }) {
+  const t = useT()
+  return (
+    <div className="segments setup-method">
+      <button type="button" aria-pressed="true">
+        {t('Monitoring only')}
+      </button>
+      <button
+        type="button"
+        aria-pressed="false"
+        onClick={() => openDialog({ type: 'setup', initial: info })}
+      >
+        {t('Set up via SSH')}
+      </button>
+    </div>
+  )
 }
-export function AddServer() {
-  return isLive ? <ConnectServer /> : <DemoAddServer />
-}
-function ConnectServer() {
+function ConnectServer({ initial }: { initial: ServerInfo }) {
   const t = useT(),
     valid = useNameCheck()
-  const [info, set] = useState(blank)
+  const [info, set] = useState(initial)
   const [ticket, issued] = useState<Enrollment>()
   const [pending, busy] = useState(false)
   const [expired, expire] = useState(false)
@@ -132,6 +152,7 @@ function ConnectServer() {
     <Modal title={t('Add server')} onClose={closeDialog}>
       {!ticket ? (
         <form onSubmit={request}>
+          <SetupChoice info={info} />
           <InfoFields value={info} change={(patch) => set({ ...info, ...patch })} />
           <div className="actions">
             <Button onClick={closeDialog}>{t('Cancel')}</Button>
@@ -188,10 +209,10 @@ function ConnectServer() {
   )
 }
 
-function DemoAddServer() {
+function DemoAddServer({ initial }: { initial: ServerInfo }) {
   const t = useT(),
     valid = useNameCheck()
-  const [info, set] = useState(blank),
+  const [info, set] = useState(initial),
     [step, go] = useState(0),
     [phase, setPhase] = useState(0)
   const started = useRef(false)
@@ -231,6 +252,7 @@ function DemoAddServer() {
   }
   return (
     <Modal title={t('Add server')} onClose={closeDialog}>
+      {step === 0 && <SetupChoice info={info} />}
       <div className="stepper">
         {steps.map((label, i) => (
           <span key={label} data-active={i <= step}>

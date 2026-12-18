@@ -30,11 +30,13 @@ import { Button } from '@/components/ui/button'
 import { useDialogs, closeDialog, openDialog, addServer } from '@/stores/dialogs'
 import { usePreferences, useSetting, update } from '@/stores/preferences'
 import { useT, type Key } from '@/locales'
-import { useTheme } from '@/hooks/theme'
+import { useTheme, useNoMotion } from '@/hooks/theme'
 import { useIncidents, useServers, useStream, useMetrics } from '@/hooks/data'
 import { services, isLive } from '@/services/api'
 import { matches, masked } from '@/utils/metrics'
 import { AddServer, RemoveServer, ServerForm } from '@/features/servers/forms'
+import { Wizard } from '@/features/setup/Wizard'
+import { Report } from '@/features/setup/Report'
 import { shouldNotify } from '@/features/incidents/notifications'
 import { events } from '@/features/incidents/events'
 import logo from '@/assets/logo.svg'
@@ -224,7 +226,11 @@ function Dialogs() {
     case 'search':
       return <Palette />
     case 'add':
-      return <AddServer />
+      return <AddServer initial={current.initial} />
+    case 'setup':
+      return <Wizard {...current} />
+    case 'report':
+      return <Report {...current} />
     case 'edit':
       return <ServerForm modal server={current.server} />
     case 'delete':
@@ -347,6 +353,7 @@ function Header({ show }: { show: () => void }) {
   )
 }
 export default function Layout() {
+  const noMotion = useNoMotion()
   const [drawer, show] = useState(false)
   const collapsed = useSetting('collapsed'),
     t = useT(),
@@ -380,16 +387,22 @@ export default function Layout() {
       <div className="workspace">
         <Header show={() => show(true)} />
         <main>
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={location.pathname}
-              initial={{ opacity: 0.5, y: 2 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.13 }}
-            >
+          {noMotion ? (
+            <div>
               <Outlet />
-            </motion.div>
-          </AnimatePresence>
+            </div>
+          ) : (
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={location.pathname}
+                initial={{ opacity: 0.5, y: 2 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.13 }}
+              >
+                <Outlet />
+              </motion.div>
+            </AnimatePresence>
+          )}
         </main>
       </div>
       <Dialogs />

@@ -1,4 +1,6 @@
+import { setup } from './setup'
 export const ru = {
+  ...setup,
   'Create administrator account': 'Создание учётной записи',
   'Enter the one-time setup code from the Core host.':
     'Для первого входа нужен одноразовый код с сервера EngiCloud Core.',

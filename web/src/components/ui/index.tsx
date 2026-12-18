@@ -255,13 +255,15 @@ export function Submit({
   children,
   busy,
   destructive = false,
+  disabled = false,
 }: {
   children: ReactNode
   busy?: boolean
   destructive?: boolean
+  disabled?: boolean
 }) {
   return (
-    <Button variant={destructive ? 'destructive' : 'default'} type="submit" disabled={busy}>
+    <Button variant={destructive ? 'destructive' : 'default'} type="submit" disabled={busy || disabled}>
       {busy && <LoaderCircle className="animate-spin" />}
       {children}
     </Button>

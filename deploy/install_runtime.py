@@ -2,11 +2,13 @@
 
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -49,6 +51,22 @@ def link(name, release):
     temp.replace(BASE / name)
 
 
+def host_addresses():
+    interfaces = json.loads(subprocess.check_output(['ip', '-j', 'address', 'show']))
+    return sorted({str(ipaddress.ip_address(addr['local'])) for interface in interfaces
+                   for addr in interface['addr_info'] if 'local' in addr})
+
+
+def worker_ready():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(1)
+        try:
+            client.connect(str(ROOT / 'ssh-ipc/ssh.sock'))
+            return True
+        except OSError:
+            return False
+
+
 def check(stage):
     for _ in range(15):
         args = ['curl', '-fsS', '--max-time', '5', '--resolve', 'panel.example.invalid:443:127.0.0.1']
@@ -56,12 +74,14 @@ def check(stage):
         try:
             status = json.loads(subprocess.check_output(args + [base + 'api/v1/session']))
             script = subprocess.check_output(args + [base + 'install/install.sh'])
-            if status.get('authenticated') is False and script == (stage / 'downloads/install.sh').read_bytes():
+            if (status.get('authenticated') is False
+                    and worker_ready()
+                    and script == (stage / 'downloads/install.sh').read_bytes()):
                 return
         except (ValueError, subprocess.CalledProcessError):
             pass
         time.sleep(1)
-    raise RuntimeError('EngiCloud API or installer did not pass the HTTPS check')
+    raise RuntimeError('EngiCloud API, installer or SSH worker did not pass startup checks')
 
 
 def deploy(revision):
@@ -72,6 +92,14 @@ def deploy(revision):
     private = ROOT / 'private'
     private.mkdir(mode=0o700, exist_ok=True)
     private.chmod(0o700)
+    ipc = ROOT / 'ssh-ipc'
+    ipc.mkdir(mode=0o700, exist_ok=True)
+    ipc.chmod(0o700)
+    # The SSH container only sees its own bridge. Also exclude addresses
+    # assigned to the deployment host, including its public interfaces.
+    with tempfile.NamedTemporaryFile('w', dir=ipc, delete=False) as out:
+        out.write(','.join(host_addresses()))
+    Path(out.name).replace(ipc / 'host-addresses')
     releases = BASE / 'releases'
     releases.mkdir(exist_ok=True, parents=True)
     existing = (BASE / 'current').resolve() if (BASE / 'current').exists() else None
@@ -88,13 +116,16 @@ def deploy(revision):
             shutil.copyfile(target / name, ROOT / name)
         subprocess.run(['docker', 'compose', 'config', '--quiet'], check=True)
         if existing and all(previous[name] == (target / name).read_bytes() for name in CONFIGS):
-            # Both services mount the whole runtime tree. Core reads the new symlink at startup.
-            subprocess.run(['docker', 'compose', 'restart', 'core'], check=True)
+            # Core and the isolated SSH worker must use the same protocol revision.
+            subprocess.run(['docker', 'compose', 'up', '-d', '--pull', 'never', '--force-recreate',
+                            'ssh-worker', 'core'], check=True)
         else:
             subprocess.run(['docker', 'compose', 'up', '-d', '--pull', 'never', '--force-recreate',
-                            'core', 'static'], check=True)
+                            'core', 'ssh-worker', 'static'], check=True)
         check(target)
     except BaseException:
+        if b'ssh-worker:' not in previous['compose.yaml']:
+            subprocess.run(['docker', 'compose', 'rm', '-sf', 'ssh-worker'], check=False)
         if existing:
             link('current', existing)
         else:
