@@ -7,8 +7,8 @@ import {
   type SshTarget,
   type SetupJob,
   type SetupInfo,
-  type SetupStep,
 } from '../api/setup'
+import { choices, externalUfw, simulatedAudit } from './firewall'
 
 // The offline demonstration never opens a connection or retains authentication data.
 export function setupSimulation(
@@ -35,6 +35,9 @@ export function setupSimulation(
     return [
       ...(noble ? [{ ip: noble, release: '24.04' }] : []),
       ...(jammy ? [{ ip: jammy, release: '22.04' }] : []),
+      ...(!used.has('203.0.113.112')
+        ? [{ ip: '203.0.113.112', release: '24.04', existingUfw: true }]
+        : []),
       { ip: '203.0.113.111', release: '24.04', rollback: true },
     ]
   }
@@ -78,10 +81,14 @@ export function setupSimulation(
       updatesEnabled: facts.updatesEnabled || profile.updates,
       ufw: facts.ufw || profile.firewall,
       rules: profile.firewall ? profile.rules : facts.rules,
+      firewallConflict: !profile.firewall && facts.firewallConflict,
+      firewallAudit: profile.firewall
+        ? simulatedAudit(facts, profile.rules, job.plan.firewallMode)
+        : facts.firewallAudit,
       docker: profile.docker ? facts.docker || '29.0' : facts.docker,
       compose: profile.docker ? facts.compose || '2.40' : facts.compose,
     }
-    result.dockerGuard = !!result.docker && result.ufw
+    result.dockerGuard = profile.firewall ? !!result.docker && result.ufw : facts.dockerGuard
     return {
       ...job,
       plan: { ...job.plan, serverId },
@@ -128,6 +135,7 @@ export function setupSimulation(
       const old = serverId
         ? jobs().find((j) => j.plan.serverId === serverId && j.status === 'done')?.result
         : null
+      const foreign = target.ip === '203.0.113.112'
       const facts: HostFacts = old ?? {
         release: server?.os.includes('22.04') || target.ip.startsWith('198.51.100.') ? '22.04' : '24.04',
         arch: 'amd64',
@@ -139,33 +147,27 @@ export function setupSimulation(
         updateConflict: false,
         listeners: [{ port: target.port, protocol: 'tcp' }],
         reboot: false,
-        ufw: false,
+        ufw: foreign,
         rules: [],
-        docker: '',
-        compose: '',
+        docker: foreign ? '29.0' : '',
+        compose: foreign ? '2.40' : '',
         published: [],
         dockerGuard: false,
-        firewallConflict: false,
+        firewallConflict: foreign,
+        firewallAudit: {
+          entries: foreign ? externalUfw(target.port) : [],
+          reasons: foreign ? ['existingUfw'] : [],
+          inherited: false,
+        },
         networkConflict: false,
         packageConflict: false,
         agent: !!server,
       }
       const issues: string[] = []
       if (!server && read().servers.some((s) => s.ip === target.ip)) issues.push('agentConflict')
-      if (
-        profile.firewall &&
-        profile.rules.some((r) => r.protocol === 'tcp' && r.port === facts.sshPort)
-      )
-        issues.push('portConflict')
-      const steps: SetupStep[] = ['check']
-      if (profile.updates) steps.push('updates')
-      if (profile.docker && !facts.docker) steps.push('docker')
-      if (profile.firewall) steps.push('firewall')
-      const harden = profile.disablePassword || profile.disableRoot
-      if (harden) steps.push('hardening')
-      if (harden || profile.firewall) steps.push('verify')
-      if (!server) steps.push('agent')
-      steps.push('finish')
+      const options = choices(facts, profile, issues, !!server)
+      const selection =
+        options.find((c) => c.mode === (facts.firewallConflict ? 'preserve' : 'merge')) ?? options[0]
       const plan: SetupPlan = {
         id: next(),
         name: meta.name,
@@ -179,20 +181,35 @@ export function setupSimulation(
           description: meta.description,
         },
         target,
-        profile,
+        profile: { ...profile, firewall: selection.mode !== 'preserve', rules: selection.rules },
+        firewallMode: selection.mode,
+        choices: options,
         fingerprint,
-        steps,
+        steps: selection.steps,
         facts,
-        issues,
+        issues: selection.issues,
         expiresAt: Date.now() + 180000,
       }
-      if (!issues.length) pending.set(plan.id, plan)
+      if (options.some((c) => !c.issues.length)) pending.set(plan.id, structuredClone(plan))
       return plan
     },
-    async apply(id) {
+    async apply(id, approval) {
       const plan = pending.get(id)
       pending.delete(id)
       if (!plan || plan.expiresAt <= Date.now()) throw new Error('expired')
+      const choice = plan.choices?.find((c) => c.mode === (approval?.mode ?? plan.firewallMode))
+      if (
+        !choice ||
+        (!approval && plan.facts.firewallConflict && (plan.choices?.length ?? 0) > 1) ||
+        (choice.mode === 'replace') !== !!approval?.confirmReplace
+      )
+        throw new Error('invalid')
+      if (choice.issues.length) throw new Error(choice.issues[0])
+      plan.profile = { ...plan.profile, firewall: choice.mode !== 'preserve', rules: choice.rules }
+      plan.steps = choice.steps
+      plan.issues = []
+      plan.firewallMode = choice.mode
+      delete plan.choices
       if (
         jobs().some(
           (j) => running(j) && (j.plan.name === plan.name || j.plan.target.ip === plan.target.ip),

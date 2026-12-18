@@ -1,3 +1,4 @@
+mod firewall;
 mod jobs;
 mod model;
 mod ssh;
@@ -12,6 +13,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use firewall::{Approval, Choice, Mode};
 use model::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -266,7 +268,7 @@ async fn preview(
     if inspection.pending {
         return Err(Problem::Busy);
     }
-    let mut issues = inspection.facts.issues(&input.profile);
+    let mut issues = Vec::new();
     let server: Option<String> = if inspection.facts.agent && !inspection.agent_hash.is_empty() {
         sqlx::query_scalar("SELECT id FROM servers WHERE digest=?")
             .bind(&inspection.agent_hash)
@@ -300,20 +302,46 @@ async fn preview(
         return Err(Problem::HostChanged);
     }
     let id = secret()[..24].to_owned();
-    let plan = Plan {
+    let facts = &inspection.facts;
+    let modes: &[Mode] = if input.profile.firewall {
+        &[Mode::Preserve, Mode::Merge, Mode::Replace]
+    } else {
+        &[Mode::Preserve]
+    };
+    let choices: Vec<_> = modes
+        .iter()
+        .map(|mode| Choice::new(*mode, facts, &input.profile, &issues))
+        .collect();
+    let default = if !input.profile.firewall
+        || facts.firewall_conflict && !facts.firewall_audit.reasons.is_empty()
+    {
+        Mode::Preserve
+    } else {
+        Mode::Merge
+    };
+    let mut plan = Plan {
         id: id.clone(),
         name: info.name.clone(),
         server_id: input.server_id,
         info,
         target,
         fingerprint,
-        steps: steps(&input.profile, &inspection.facts),
+        steps: vec![],
+        choices: vec![],
+        firewall_mode: None,
         profile: input.profile,
         facts: inspection.facts.clone(),
         issues,
         expires_at: now() + 180_000,
     };
-    if plan.issues.is_empty() {
+    plan.select(
+        choices
+            .iter()
+            .find(|choice| choice.mode == default)
+            .ok_or(Problem::Internal)?,
+    );
+    plan.choices = choices;
+    if plan.choices.iter().any(|choice| choice.issues.is_empty()) {
         let review = Review {
             plan: plan.clone(),
             inspection,
@@ -334,10 +362,21 @@ async fn preview(
     Ok(Json(plan))
 }
 
-async fn apply(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> Outcome<Json<Job>> {
-    let Stage::Plan(review) = app.provision.take(&id, &session(&h)?).await? else {
+async fn apply(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Outcome<Json<Job>> {
+    let Stage::Plan(mut review) = app.provision.take(&id, &session(&h)?).await? else {
         return Err(Problem::Expired);
     };
+    let approval = if body.is_empty() {
+        None
+    } else {
+        serde_json::from_slice::<Option<Approval>>(&body)?
+    };
+    review.plan.approve(approval)?;
     Ok(Json(jobs::start(app, *review).await?))
 }
 

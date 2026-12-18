@@ -1,6 +1,6 @@
 //! A separate process with outbound networking and no mount of Core's data.
 //! A live Unix stream is the capability for one SSH session and its one-time credentials.
-use super::{model::*, ssh};
+use super::{firewall::Mode, model::*, ssh};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -39,12 +39,15 @@ pub enum Action {
     Arm {
         id: String,
         firewall: bool,
+        mode: Mode,
+        proof: String,
         hardening: bool,
         listeners: Vec<Listener>,
     },
     Firewall {
         id: String,
         rules: Vec<Rule>,
+        mode: Mode,
         port: u16,
     },
     Hardening {
@@ -145,6 +148,7 @@ impl Pipe {
         inspection.facts.validate()?;
         let proof = |v: &str| v.len() == 64 && v.as_bytes().iter().all(u8::is_ascii_hexdigit);
         if !proof(&inspection.state_hash)
+            || !proof(&inspection.firewall_hash)
             || !proof(&inspection.access_hash)
             || !inspection.agent_hash.is_empty() && !proof(&inspection.agent_hash)
         {

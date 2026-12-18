@@ -4,7 +4,14 @@ import { Field, Modal, Select, Submit } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { useT, type Key } from '@/locales'
 import { isLive, services } from '@/services/api'
-import type { HostCheck, SetupJob, SetupPlan, SshTarget, SetupProfile } from '@/services/api/setup'
+import type {
+  FirewallChoice,
+  HostCheck,
+  SetupJob,
+  SetupPlan,
+  SshTarget,
+  SetupProfile,
+} from '@/services/api/setup'
 import type { Server, ServerInfo } from '@/types'
 import { useSetting } from '@/stores/preferences'
 import { closeDialog, openDialog } from '@/stores/dialogs'
@@ -127,6 +134,17 @@ export function Wizard({ initial, server, retry, firewallOnly = false }: Props) 
       else closeDialog()
     } else go(step >= 2 ? 1 : 0)
   }
+  function selectChoice(choice: FirewallChoice) {
+    if (!plan) return
+    setPlan({
+      ...plan,
+      firewallMode: choice.mode,
+      profile: { ...plan.profile, firewall: choice.mode !== 'preserve', rules: choice.rules },
+      issues: choice.issues,
+      steps: choice.steps,
+    })
+    fail(undefined)
+  }
   function remember(id: string) {
     waiting.current = id
     if (unmounted.current) stop()
@@ -194,8 +212,18 @@ export function Wizard({ initial, server, retry, firewallOnly = false }: Props) 
         setPlan(preview)
         go(3)
       } else if (step === 3 && plan && !plan.issues.length) {
+        const confirmReplace = data.has('replaceFirewall')
+        if (plan.firewallMode === 'replace' && !confirmReplace) return
         waiting.current = ''
-        const job = await services.setup.apply(plan.id)
+        const job = await services.setup.apply(
+          plan.id,
+          plan.firewallMode
+            ? {
+                mode: plan.firewallMode,
+                confirmReplace,
+              }
+            : undefined,
+        )
         await client.invalidateQueries({ queryKey: ['setup'] })
         if (!unmounted.current) openDialog({ type: 'report', id: job.plan.id, serverId })
       }
@@ -281,7 +309,13 @@ export function Wizard({ initial, server, retry, firewallOnly = false }: Props) 
                         value={ip}
                         options={examples.map((v) => [
                           v.ip,
-                          masked(v.ip, privacy) + ' · ' + (v.rollback ? t('Test rollback') : v.release),
+                          masked(v.ip, privacy) +
+                            ' · ' +
+                            (v.rollback
+                              ? t('Test rollback')
+                              : v.existingUfw
+                                ? t('Existing UFW rules')
+                                : v.release),
                         ])}
                         onChange={(e) => patch({ ip: e.target.value })}
                       />
@@ -417,7 +451,7 @@ export function Wizard({ initial, server, retry, firewallOnly = false }: Props) 
               )}
             </>
           )}
-          {step === 3 && plan && <Review plan={plan} />}
+          {step === 3 && plan && <Review plan={plan} selectChoice={selectChoice} />}
           {expired && (
             <p className="danger" role="alert">
               {t(problem('expired'))}

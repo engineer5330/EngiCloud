@@ -137,7 +137,8 @@ impl Session {
         while let Some(message) = channel.wait().await {
             match message {
                 ChannelMsg::Data { data } => {
-                    if out.len() + data.len() > 32 * 1024 {
+                    // Bounded audit of up to 96 dual-stack rule records and 128 listeners.
+                    if out.len() + data.len() > 60 * 1024 {
                         return Err(Problem::Invalid);
                     }
                     out.extend_from_slice(&data);

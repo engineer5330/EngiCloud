@@ -75,7 +75,8 @@ export function createApi(api: string): Services {
       },
       key: (target, password) => request<HostCheck>('/setup/key', 'POST', { target, password }),
       preview: (input) => request<SetupPlan>('/setup/preview', 'POST', input),
-      apply: (id) => request<SetupJob>('/setup/' + encodeURIComponent(id) + '/apply', 'POST'),
+      apply: (id, approval) =>
+        request<SetupJob>('/setup/' + encodeURIComponent(id) + '/apply', 'POST', approval),
       cancel: (id) => request<void>('/setup/' + encodeURIComponent(id), 'DELETE'),
     },
     servers: {

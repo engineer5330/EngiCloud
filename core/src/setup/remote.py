@@ -192,39 +192,306 @@ def policy():
     if not POLICY.exists():
         return {}
     try:
-        return json.loads(POLICY.read_text())
-    except (OSError, ValueError) as exc:
-        raise Failure("firewallConflict") from exc
+        saved = json.loads(POLICY.read_text())
+        valid_rules(saved["rules"], saved["ssh"])
+        require(isinstance(saved["ssh"], int) and 1 <= saved["ssh"] <= 65535, "invalid")
+        return saved
+    except (OSError, ValueError, TypeError, KeyError, Failure):
+        # A damaged record must not prevent read-only diagnosis.
+        return {}
 
 
-def firewall_conflict(saved, port):
-    if active("firewalld") or active("nftables"):
-        return True
+def port_list(value):
+    if value == "any":
+        return value
+    if len(value) > 90 or not re.fullmatch(r"\d+(?::\d+)?(?:,\d+(?::\d+)?)*", value):
+        raise ValueError()
+    for part in value.split(","):
+        bounds = list(map(int, part.split(":")))
+        if not 0 < bounds[0] <= bounds[-1] <= 65535:
+            raise ValueError()
+    return value
+
+
+def address(value, family):
+    if value == "any":
+        return value
+    network = ipaddress.ip_network(value)
+    if network.version != family:
+        raise ValueError()
+    if not network.prefixlen:
+        return "any"
+    ip = network.network_address
+    if ip.is_unspecified or ip.is_multicast or getattr(ip, "ipv4_mapped", None):
+        raise ValueError()
+    return str(ip) if network.num_addresses == 1 else str(network)
+
+
+def ufw_entry(line, family):
+    fields = line.partition(" comment=")[0].split()[3:]
+    if len(fields) not in (6, 7, 8, 9):
+        raise ValueError()
+    action, proto, ports, dst, sport, src = fields[:6]
+    way = fields[-1] if len(fields) in (7, 9) else "in"
+    direction = way.split("_")[0]
+    if action.startswith("route:"):
+        direction, action = "route", action[6:]
+    action = action.split("_")[0]
+    if action not in ("allow", "deny", "reject", "limit") or direction not in ("in", "out", "route"):
+        raise ValueError()
+    return dict(family=family, action=action, protocol=proto if proto in ("any", "tcp", "udp") else "other",
+                ports=port_list(ports), source=address(src, family), destination=address(dst, family),
+                direction=direction, scoped="_" in way or sport != "any", kernel=False)
+
+
+def input_entry(line, family):
+    # Summarize only safe fields. Never return raw comments, chain names or commands.
+    args = line.partition(" --comment ")[0].split()
+
+    def flag(name, default="any"):
+        return args[args.index(name)+1] if name in args else default
+
+    try:
+        protocol = flag("-p")
+        action = {"ACCEPT": "allow", "DROP": "deny", "REJECT": "reject"}.get(flag("-j"), "other")
+        return dict(family=family, action=action,
+                    protocol=protocol if protocol in ("any", "tcp", "udp") else "other",
+                    ports=port_list(flag("--dport", flag("--dports"))),
+                    source=address(flag("-s"), family), destination=address(flag("-d"), family),
+                    direction="in", scoped=True, kernel=True)
+    except (ValueError, IndexError):
+        return dict(family=family, action="other", protocol="other", ports="any",
+                    source="any", destination="any", direction="in", scoped=True, kernel=True)
+
+
+def tuple_matches(entry, lines):
+    # The tuple is the UFW display record. Reject undisclosed or contradictory
+    # filter rules, including hidden rules inserted beneath an otherwise valid tuple.
+    prefix = "ufw" if entry["family"] == 4 else "ufw6"
+    direction = {"in": "input", "out": "output", "route": "forward"}[entry["direction"]]
+    required = {"allow": "ACCEPT", "deny": "DROP", "reject": "REJECT",
+                "limit": prefix + "-user-limit-accept"}[entry["action"]]
+    found = []
+    for line in lines:
+        if not line.startswith(f"-A {prefix}-user-{direction} ") or " ! " in line:
+            return False
+        raw = input_entry(line, entry["family"])
+        if any(raw[key] != entry[key] for key in ("source", "destination", "ports")):
+            return False
+        if entry["protocol"] != "any" and raw["protocol"] != entry["protocol"]:
+            return False
+        if not entry["scoped"] and re.search(r" (?:-[io]|--sports?) ", line):
+            return False
+        jump = re.search(r" -j (\S+)", line)
+        target = jump[1] if jump else ""
+        if target == required:
+            found.append(raw["protocol"])
+        elif target == f"{prefix}-user-logging-{direction}":
+            continue
+        elif not (entry["action"] == "limit" and target in ("", prefix + "-user-limit")
+                  and "-m recent" in line):
+            return False
+    if entry["protocol"] == "any" and entry["ports"] != "any":
+        return sorted(found) == ["tcp", "udp"]
+    return found == [entry["protocol"]]
+
+
+def read_ufw():
+    entries = []
+    for path, family in zip(UFW_FILES, (4, 6)):
+        if not path.exists():
+            continue
+        if path.stat().st_size > 512 * 1024:
+            return entries, "incomplete"
+        rules = path.read_text(errors="replace").splitlines()
+        if (rules.count("### RULES ###") != 1 or rules.count("### END RULES ###") > 1
+                or rules.count("*filter") != 1 or rules.count("COMMIT") != 1):
+            return entries, "customUfw"
+        current, block, inside = None, [], False
+        for line in rules:
+            if line == "### RULES ###":
+                inside = True
+            elif line.startswith("### tuple ### ") or line == "### END RULES ###":
+                if not inside or (current and not tuple_matches(current, block)):
+                    return entries, "customUfw"
+                if line == "### END RULES ###":
+                    current, inside = None, False
+                    continue
+                if len(entries) >= 96:
+                    return entries, "incomplete"
+                try:
+                    current = ufw_entry(line, family)
+                except ValueError:
+                    return entries, "customUfw"
+                entries.append(current)
+                block = []
+            elif re.match(r"^-A ufw6?-user-(input|output|forward) ", line):
+                if not current:
+                    return entries, "customUfw"
+                block.append(line)
+            elif line and not line.startswith(("#", ":", "*filter", "COMMIT")) and not re.match(
+                    r"^-[AI] ufw6?-(?:user-limit|(?:before|after|user)-logging-|logging-)", line):
+                return entries, "customUfw"
+        if current:
+            return entries, "customUfw"
+    return entries, None
+
+
+def kernel_rules():
+    # Keep the exact order of the active user chains. Counters aren't included in -S.
+    result = {}
+    for binary, prefix in (("iptables", "ufw"), ("ip6tables", "ufw6")):
+        lines = run(binary, "-w", "5", "-S", error="firewall").splitlines()
+        require(any(line.startswith("-P INPUT ") for line in lines), "firewall")
+        for chain in ("INPUT", prefix + "-user-input", prefix + "-user-output", prefix + "-user-forward"):
+            result[prefix, chain] = [r for r in lines if r.startswith(
+                ("-A " + chain + " ", "-P " + chain + " "))]
+    return result
+
+
+def kernel_digest(kernel):
+    return hashlib.sha256(json.dumps(sorted(kernel.items())).encode()).hexdigest()
+
+
+def normalized(line):
+    # Compare UFW's iptables-restore lines to the canonical iptables -S form.
+    # Ignore only option order, implicit defaults and informational app comments.
+    line = re.sub(r'''-m comment --comment (?:"[^"]*"|'[^']*'|\S+)''', '', line)
+    line = re.sub(r' -m (tcp|udp) ', ' ', line)
+    line = re.sub(r' --name DEFAULT --mask [\da-f.:]+ --rsource', '', line)
+    line = re.sub(r' --reject-with (icmp-port-unreachable|icmp6-port-unreachable)', '', line)
+    line = re.sub(r'([\d.]+\.[\d.]+)/32(?= |$)|([a-f0-9:]*:[a-f0-9:]+)/128(?= |$)', r'\1\2', line)
+    return sorted(re.findall(r'(?:^|\s)(!|-{1,2}[\w-]+(?: [^ -]\S*)?)', line))
+
+
+def disk_matches(kernel):
+    for file, prefix in zip(UFW_FILES, ("ufw", "ufw6")):
+        if not file.is_file():
+            return False
+        lines = file.read_text().splitlines()
+        for suffix in ("input", "output", "forward"):
+            chain = prefix + "-user-" + suffix
+            expected = [normalized(r) for r in lines if r.startswith("-A " + chain + " ")]
+            if expected != [normalized(r) for r in kernel[prefix, chain]]:
+                return False
+    return True
+
+
+def firewall_proof(kernel, enabled):
+    # Independent of unrelated apt updates and Docker's own forwarding chains.
+    return hashlib.sha256((digest([*UFW_CONFIG, POLICY, HOOK, DROPIN]) +
+                           kernel_digest(kernel) + str(enabled)).encode()).hexdigest()
+
+
+def admits_ssh(entries, port, peer):
+    ssh = dict(port=port, protocol="tcp", source="any")
+    restrictions = [e for e in entries if applies(e, ssh)]
+    if not restrictions:
+        return True  # A fresh policy will add an explicit SSH permission.
+    for entry in restrictions:
+        if applies(entry, dict(ssh, source=peer)):
+            return (entry["action"] in ("allow", "limit") and not entry["scoped"]
+                    and entry["destination"] == "any" and entry["protocol"] != "other")
+    return False
+
+
+def audit_firewall(saved, port, enabled):
+    reasons = []
+    entries, issue = read_ufw()
+    if issue:
+        reasons.append(issue)
+    if not enabled and entries:
+        peer = sys.argv[1].split()[0]
+        if not admits_ssh(entries, port, peer):
+            reasons.append("sshRestricted")
+    if active("firewalld"):
+        reasons.append("firewalld")
+    if active("nftables"):
+        reasons.append("nftables")
     if any(line not in {f"table {family} {table}" for family in ("ip", "ip6")
                         for table in ("filter", "nat", "raw", "mangle")}
            for line in run("nft", "list", "tables", check=False).splitlines()):
-        return True
+        reasons.append("nftTables")
     settings = Path("/etc/default/ufw")
-    if settings.exists() and not re.search(r'(?m)^IPV6="?yes"?\s*$', settings.read_text()):
-        return True
-    if saved:
-        if (not ufw_enabled() or saved.get("digest") != firewall_digest()
-                or saved.get("ssh") != port or saved.get("hook") != digest([HOOK, DROPIN])
-                or not live_rules_match(port, saved["rules"])):
-            return True
-    elif (HOOK.exists() or DROPIN.exists() or ufw_enabled()
-          or any(f.exists() and "### tuple ###" in f.read_text() for f in UFW_FILES)):
-        return True
-    for binary in ("iptables", "ip6tables"):
-        rules = run(binary, "-S", "INPUT", check=False)
-        if not saved and (run(binary, "-S", CHAIN, check=False) or "-P INPUT DROP" in rules):
-            return True
-        # "ufw disable" may leave jumps to the inactive UFW chains installed.
-        if any(line.startswith("-A INPUT")
-               and not re.fullmatch(r"-A INPUT -j ufw6?-[a-z-]+input", line)
-               for line in rules.splitlines()):
-            return True
-    return False
+    if settings.exists():
+        text = settings.read_text()
+        if not re.search(r'(?m)^IPV6="?yes"?\s*$', text):
+            reasons.append("ipv6Off")
+        if not re.search(r'(?m)^MANAGE_BUILTINS="?no"?\s*$', text):
+            reasons.append("customUfw")
+        if any(not re.search(rf'(?m)^DEFAULT_{name}_POLICY="?{value}"?\s*$', text)
+               for name, value in (("INPUT", "DROP"), ("OUTPUT", "ACCEPT"), ("FORWARD", "DROP"))):
+            reasons.append("defaultsChanged")
+    for path in UFW_CONFIG[4:] + [Path("/etc/ufw/before.init"), Path("/etc/ufw/after.init")]:
+        original = Path("/usr/share/ufw") / path.name
+        if path.exists() and (not original.is_file() or path.read_bytes() != original.read_bytes()):
+            reasons.append("customUfw")
+    if any(p.is_symlink() for p in [*UFW_CONFIG, POLICY, HOOK, DROPIN]):
+        reasons.append("customUfw")
+    if (enabled and (not settings.exists() or any(not f.exists() for f in UFW_FILES))
+            or not shutil.which("ufw") and any(f.exists() for f in UFW_FILES)):
+        reasons.append("customUfw")
+    if not saved:
+        if POLICY.exists():
+            reasons.append("invalidPolicy")
+        if HOOK.exists() or DROPIN.exists():
+            reasons.append("hookChanged")
+        if enabled or entries:
+            reasons.append("existingUfw" if enabled else "inactiveRules")
+    else:
+        if not enabled or saved.get("digest") != firewall_digest():
+            reasons.append("policyChanged")
+        if saved.get("ssh") != port:
+            reasons.append("sshChanged")
+        if saved.get("hook") != digest([HOOK, DROPIN]):
+            reasons.append("hookChanged")
+    kernel = {}
+    try:
+        kernel = kernel_rules()
+        for prefix, family in (("ufw", 4), ("ufw6", 6)):
+            rules = kernel[prefix, "INPUT"]
+            if not enabled and "-P INPUT ACCEPT" not in rules:
+                reasons.append("inputChain")
+            if enabled and ("defaultsChanged" not in reasons and "-P INPUT DROP" not in rules
+                            or f"-A INPUT -j {prefix}-before-input" not in rules):
+                reasons.append("kernelChanged")
+            if not saved and run("iptables" if family == 4 else "ip6tables",
+                                 "-S", CHAIN, check=False):
+                reasons.append("hookChanged")
+            for line in rules:
+                if line.startswith("-A INPUT") and not re.fullmatch(
+                        rf"-A INPUT -j {prefix}-(?:before-logging|before|after-logging|after|reject|track)-input", line):
+                    reasons.append("inputChain")
+                    if len(entries) < 96:
+                        entries.append(input_entry(line, family))
+                    else:
+                        reasons.append("incomplete")
+        if enabled:
+            if not disk_matches(kernel):
+                reasons.append("kernelChanged")
+            elif saved and "policyChanged" not in reasons:
+                if "kernel" in saved:
+                    if saved["kernel"] != kernel_digest(kernel):
+                        reasons.append("kernelChanged")
+                elif not live_rules_match(saved["ssh"], saved["rules"]):
+                    reasons.append("kernelChanged")
+    except Failure:
+        if enabled or shutil.which("iptables") or shutil.which("ip6tables"):
+            reasons.append("unreadable")
+    return dict(entries=entries, reasons=list(dict.fromkeys(reasons)),
+                inherited=bool(saved.get("inherited"))), firewall_proof(kernel, enabled)
+
+
+def check_firewall(mode, proof):
+    saved, port, enabled = policy(), ssh_port(), ufw_enabled()
+    audit, current = audit_firewall(saved, port, enabled)
+    require(current == proof, "changed")
+    supported = {"existingUfw", "inactiveRules", "policyChanged", "sshChanged"}
+    if mode == "replace":
+        supported.update(("defaultsChanged", "sshRestricted"))
+    require(mode in ("merge", "replace") and not set(audit["reasons"]) - supported,
+            "firewallConflict")
+    return audit
 
 
 def installed(name):
@@ -338,21 +605,29 @@ def inspect():
             agent_hash = hashlib.sha256(key).hexdigest()
     updates_enabled, update_conflict = update_status()
     ssh_conflict, password_disabled, root_disabled = ssh_status()
+    enabled = ufw_enabled()
+    audit, proof = audit_firewall(saved, port, enabled)
+    firewall_conflict = bool(audit["reasons"])
+    if conflict:
+        audit["reasons"].append("dockerNetwork")
+    unverified_ports = bool(public) and (not saved or firewall_conflict)
+    if unverified_ports:
+        audit["reasons"].append("dockerPublished")
     facts = dict(release=release, arch=arch, sshPort=port, updatesEnabled=updates_enabled,
                  sshConflict=ssh_conflict, passwordDisabled=password_disabled, rootDisabled=root_disabled,
                  listeners=listeners(), updateConflict=update_conflict,
-                 reboot=Path("/var/run/reboot-required").exists(), ufw=ufw_enabled(),
+                 reboot=Path("/var/run/reboot-required").exists(), ufw=enabled,
                  rules=saved.get("rules", []), docker=version, compose=compose, published=public,
                  dockerGuard=bool(saved and version and check_chains(saved["rules"])),
-                 firewallConflict=firewall_conflict(saved, port),
-                 networkConflict=conflict or (bool(public) and not saved),
+                 firewallConflict=firewall_conflict, firewallAudit=audit,
+                 networkConflict=conflict or unverified_ports,
                  packageConflict=not (version and compose) and
                     (other_packages or custom_sources or conflict or bool(public)),
                  agent=agent)
     state = digest([Path("/etc/machine-id"), SSH_MAIN, *SSH_CONFIG.parent.glob("*.conf"),
                     Path("/etc/docker/daemon.json"), POLICY, DOCKER_SOURCE, DOCKER_KEY,
                     Path("/var/lib/dpkg/status"), AGENT_UNIT, *UFW_CONFIG, UPDATES])
-    return dict(facts=facts, stateHash=state, agentHash=agent_hash, pending=GUARD.exists(),
+    return dict(facts=facts, stateHash=state, agentHash=agent_hash, firewallHash=proof, pending=GUARD.exists(),
                 accessHash=digest([SSH_CONFIG, POLICY, HOOK, DROPIN]))
 
 
@@ -414,7 +689,9 @@ def docker():
 def valid_rules(rules, ssh):
     require(len(rules) <= 32, "invalid")
     for rule in rules:
+        require(isinstance(rule, dict) and set(rule) == {"port", "protocol", "source"}, "invalid")
         port, proto, source = rule["port"], rule["protocol"], rule["source"]
+        require(isinstance(source, str) and re.fullmatch(r"any|[a-fA-F0-9:./]+", source), "invalid")
         require(isinstance(port, int) and 1 <= port <= 65535 and proto in ("tcp", "udp")
                 and not (proto == "tcp" and port in (ssh, 2375, 2376)), "invalid")
         if source != "any":
@@ -499,36 +776,142 @@ def ufw_rule(rule, delete=False):
         seconds=35, error="firewall")
 
 
+def applies(entry, rule):
+    if entry["direction"] != "in" or entry["protocol"] not in ("any", "other", rule["protocol"]):
+        return False
+    if rule["source"] != "any" and ipaddress.ip_network(rule["source"]).version != entry["family"]:
+        return False
+    if entry["ports"] != "any":
+        spans = [list(map(int, item.split(":"))) for item in entry["ports"].split(",")]
+        if not any(lo[0] <= rule["port"] <= lo[-1] for lo in spans):
+            return False
+    return (entry["source"] == "any" or rule["source"] == "any" or
+            ipaddress.ip_network(rule["source"]).overlaps(ipaddress.ip_network(entry["source"])))
+
+
+def merge_additions(entries, rules, port, enabled):
+    ssh = dict(port=port, protocol="tcp", source="any")
+    additions = {4: [], 6: []}
+    # A running UFW already admitted this SSH connection. In particular, never
+    # append an unrestricted SSH allow to a source-restricted or rate-limited one.
+    if not enabled and not any(applies(e, ssh) for e in entries):
+        additions = {4: [ssh], 6: [ssh]}
+    for rule in rules:
+        matches = [e for e in entries if applies(e, rule)]
+        require(all(e["action"] == "allow" and not e["scoped"] and e["destination"] == "any"
+                    and e["protocol"] != "other" and e["source"] == address(rule["source"], e["family"])
+                    for e in matches), "firewallConflict")
+        for family in (4, 6):
+            if rule["source"] != "any" and ipaddress.ip_network(rule["source"]).version != family:
+                continue
+            if not any(e["family"] == family for e in matches):
+                additions[family].append(rule)
+    require(len(entries) + sum(map(len, additions.values())) <= 96, "firewallConflict")
+    return additions
+
+
+def render_allow(rule, family):
+    # Write only the standard UFW tuple and matching filter entry. Both inputs
+    # have already passed the same port and source checks as the CLI path.
+    any_ip, prefix = ("0.0.0.0/0", "ufw") if family == 4 else ("::/0", "ufw6")
+    proto, port = rule["protocol"], rule["port"]
+    src = address(rule["source"], family)
+    match = "" if src == "any" else " -s " + src
+    return (f"\n### tuple ### allow {proto} {port} {any_ip} any {any_ip if src == 'any' else src} in"
+            f" comment=456e6769436c6f7564\n-A {prefix}-user-input -p {proto} --dport {port}{match} -j ACCEPT\n")
+
+
+def migrate_ufw(mode, audit, rules, port):
+    enabled = ufw_enabled()
+    merging = mode == "merge"
+    if merging:
+        additions = merge_additions(audit["entries"], rules, port, enabled)
+    else:
+        requested = [dict(port=port, protocol="tcp", source="any"), *rules]
+        additions = {v: [r for r in requested if r["source"] == "any" or
+                         ipaddress.ip_network(r["source"]).version == v] for v in (4, 6)}
+    # Stage SSH and both families before one reload. Never call reset, disable
+    # or flush, and never replace Ubuntu's before/after chains or logging policy.
+    for path, family in zip(UFW_FILES, (4, 6)):
+        if merging and not additions[family]:
+            continue
+        original = path.read_text()
+        head, sep, body = original.partition("### RULES ###\n")
+        require(bool(sep), "firewallConflict")
+        previous, end, footer = body.partition("### END RULES ###")
+        if not end:
+            previous, footer = "", body
+        block = previous if merging else ""
+        block += "".join(render_allow(r, family) for r in additions[family])
+        write(path, head + sep + block + "\n### END RULES ###\n" + footer, path.stat().st_mode & 0o777)
+    if "defaultsChanged" in audit["reasons"]:
+        require(not merging, "firewallConflict")
+        defaults()
+    if not enabled:
+        run("ufw", "--force", "enable", seconds=60, error="firewall")
+    elif not merging or any(additions.values()):
+        run("ufw", "reload", seconds=60, error="firewall")
+    require(ufw_enabled(), "firewall")
+    current = kernel_rules()
+    require(disk_matches(current) and all("-P INPUT DROP" in current[p, "INPUT"]
+                                          for p in ("ufw", "ufw6")), "firewall")
+    if merging:
+        final, issue = read_ufw()
+        require(not issue, "firewall")
+        for family in (4, 6):
+            expected = [e for e in audit["entries"] if e["family"] == family]
+            expected += [ufw_entry(render_allow(r, family).splitlines()[1], family)
+                         for r in additions[family]]
+            require([e for e in final if e["family"] == family] == expected, "firewall")
+    else:
+        require(live_rules_match(port, rules), "firewall")
+
+
+def defaults():
+    run("ufw", "default", "deny", "incoming", seconds=45, error="firewall")
+    run("ufw", "default", "deny", "routed", seconds=45, error="firewall")
+    run("ufw", "default", "allow", "outgoing", seconds=45, error="firewall")
+
+
 def firewall(params):
     saved, port, rules = policy(), ssh_port(), params["rules"]
     valid_rules(rules, port)
-    require(port == params["port"] and not firewall_conflict(saved, port), "firewallConflict")
+    state = guard_state(params["id"])
+    mode = params["mode"]
+    require(state["firewall"] and mode == state["mode"] and port == params["port"], "changed")
     version, _, public, conflict = docker_info()
-    require(not conflict and not (public and not saved), "networkConflict")
-    # A saved policy has already passed the disk, kernel and current SSH
-    # port checks. Re-applying defaults on an active UFW would fully reload
-    # both address families for each default, even on a no-op.
-    if not saved:
-        ufw_rule(dict(port=port, protocol="tcp", source="any"))
-    for rule in saved.get("rules", []):
-        if rule not in rules:
-            ufw_rule(rule, delete=True)
-    for rule in rules:
-        if rule not in saved.get("rules", []):
-            ufw_rule(rule)
-    if not saved:
-        run("ufw", "default", "deny", "incoming", seconds=45, error="firewall")
-        run("ufw", "default", "deny", "routed", seconds=45, error="firewall")
-        run("ufw", "default", "allow", "outgoing", seconds=45, error="firewall")
-        run("ufw", "--force", "enable", seconds=60, error="firewall")
-    require(ufw_enabled() and live_rules_match(port, rules), "firewall")
+    audit = check_firewall(mode, state["proof"])
+    require(not conflict and not (public and (not saved or audit["reasons"])), "networkConflict")
+    # The timer must not undo an administrator's edit that caused this
+    # precondition to fail before EngiCloud even started writing.
+    state["started"] = True
+    write(GUARD / "state", json.dumps(state))
+    inherited = False
+    if audit["reasons"] or audit["inherited"]:
+        migrate_ufw(mode, audit, rules, port)
+        inherited = mode == "merge"
+    else:
+        # For a new host or a fully managed policy, use UFW's incremental CLI.
+        if not saved:
+            ufw_rule(dict(port=port, protocol="tcp", source="any"))
+        for rule in saved.get("rules", []):
+            if rule not in rules:
+                require(mode == "replace", "firewallConflict")
+                ufw_rule(rule, delete=True)
+        for rule in rules:
+            if rule not in saved.get("rules", []):
+                ufw_rule(rule)
+        if not saved:
+            defaults()
+            run("ufw", "--force", "enable", seconds=60, error="firewall")
+        require(ufw_enabled() and live_rules_match(port, rules), "firewall")
     if version:
         write(HOOK, program)
         write(DROPIN, f"[Service]\nExecStartPost=/usr/bin/python3 -I {HOOK} --docker\n", 0o644)
         run("systemctl", "daemon-reload", seconds=40, error="firewall")
         apply_chains(rules)
-    write(POLICY, json.dumps(dict(ssh=port, rules=rules, digest=firewall_digest(),
-                                  hook=digest([HOOK, DROPIN]))))
+    write(POLICY, json.dumps(dict(ssh=port, rules=rules, digest=firewall_digest(), inherited=inherited,
+                                  kernel=kernel_digest(kernel_rules()), hook=digest([HOOK, DROPIN]))))
 
 
 def harden(params):
@@ -550,12 +933,18 @@ def arm(params):
     require(not GUARD.exists() and not BOOT_UNIT.exists(), "busy")
     if params["hardening"]:
         require(not ssh_status()[0], "sshConflict")
+    proof = params["proof"]
     if params["firewall"]:
+        check_firewall(params["mode"], proof)
         if not shutil.which("ufw"):
+            require(not any(path.exists() for path in UFW_FILES), "firewallConflict")
             refresh()
             apt("install", "ufw")
+            # Installing a missing UFW may add only a clean, inactive policy.
+            audit, proof = audit_firewall(policy(), ssh_port(), ufw_enabled())
+            require(not audit["reasons"] and not audit["entries"] and not ufw_enabled(), "changed")
         require(all(entry in params["listeners"] for entry in listeners()), "changed")
-        require(not firewall_conflict(policy(), ssh_port()), "firewallConflict")
+        check_firewall(params["mode"], proof)
     paths = []
     if params["firewall"]:
         paths += [*UFW_CONFIG, POLICY, HOOK, DROPIN]
@@ -571,7 +960,9 @@ def arm(params):
                 shutil.copy2(path, stage / str(n))
         write(stage / "state", json.dumps(dict(id=params["id"], files=list(map(str, paths)),
               active=params["firewall"] and ufw_enabled(), firewall=params["firewall"],
-              hardening=params["hardening"])))
+              hardening=params["hardening"], mode=params["mode"], proof=proof,
+              started=not params["firewall"],
+              kernel=kernel_digest(kernel_rules()) if params["firewall"] else "")))
         write(stage / "restore.py", program)
         stage.rename(GUARD)
     try:
@@ -613,6 +1004,11 @@ def guard_state(job=None):
 
 def restore(job=None):
     state = guard_state(job)
+    if not state.get("started", True):
+        if job:
+            run("systemctl", "stop", TIMER + ".timer", check=False)
+        disarm()
+        return
     failures = []
     if state["firewall"] and not state["active"]:
         run("ufw", "--force", "disable", seconds=None, check=False)
@@ -634,11 +1030,13 @@ def restore(job=None):
             # halfway through. The worker bounds its wait independently.
             if not ufw_enabled():
                 run("ufw", "--force", "enable", seconds=None, error="firewall")
-            saved = policy()
-            if not live_rules_match(saved["ssh"], saved["rules"]):
-                run("ufw", "reload", seconds=None, error="firewall")
-            require(live_rules_match(saved["ssh"], saved["rules"]), "firewall")
+            # The snapshot belongs to this job, even when no EngiCloud policy
+            # existed before it. Verify the original kernel order after reload.
+            run("ufw", "reload", seconds=None, error="firewall")
+            require(kernel_digest(kernel_rules()) == state["kernel"], "firewall")
         require(ufw_enabled() == state["active"], "firewall")
+        if state["active"]:
+            require(firewall_proof(kernel_rules(), True) == state["proof"], "firewall")
         if HOOK.exists():
             apply_chains(policy()["rules"])
         else:

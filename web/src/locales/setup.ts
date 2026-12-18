@@ -1,4 +1,85 @@
 export const setup = {
+  'Saved rules may block this SSH connection when UFW starts. Merging is unavailable.':
+    'После включения UFW сохранённые правила могут заблокировать текущий вход по SSH. Объединение недоступно.',
+  'Conflicts with the profile': 'Конфликт с профилем',
+  'Merge keeps omitted ports open. To remove permissions, choose Replace.':
+    'Объединение сохранит доступ к исключённым портам. Чтобы удалить разрешения, выберите «Заменить».',
+  Preserve: 'Сохранить',
+  Merge: 'Объединить',
+  Replace: 'Заменить',
+  'Firewall rules': 'Правила сетевого экрана',
+  'Keep the current firewall and skip the rules from this profile.':
+    'Оставить сетевой экран как есть. Правила из профиля применяться не будут.',
+  'Keep existing rules and add compatible permissions. SSH restrictions stay in place.':
+    'Добавить только совместимые разрешения. Существующие правила и ограничения SSH сохранятся.',
+  'Replace all UFW user rules with SSH and the ports in this plan. This includes outbound and routed rules.':
+    'Удалить все пользовательские правила UFW, включая исходящие и правила пересылки. Останутся SSH и порты из плана.',
+  'UFW is already active and is managed outside EngiCloud.':
+    'UFW уже включён. Его правила настроены вне EngiCloud.',
+  'UFW is off, but saved rules will take effect when it starts.':
+    'UFW выключен. Сохранённые правила вступят в силу при включении.',
+  'UFW settings have changed since the last setup.':
+    'Настройки UFW изменились после последней настройки через панель.',
+  'The default UFW policies differ from this profile. Merging is unavailable.':
+    'Политики UFW по умолчанию отличаются от профиля. Объединение недоступно.',
+  'The current SSH port differs from the saved port.': 'Текущий порт SSH отличается от сохранённого.',
+  'The Docker firewall hook is missing or has changed.':
+    'Отсутствует или изменён обработчик правил Docker.',
+  'Active kernel rules do not match the saved policy.':
+    'Действующие правила ядра отличаются от сохранённых настроек.',
+  'The firewalld service is active.': 'На сервере работает firewalld.',
+  'The nftables service is active.': 'На сервере работает служба nftables.',
+  'Additional nftables tables were detected.': 'Обнаружены дополнительные таблицы nftables.',
+  'IPv6 filtering is disabled in UFW.': 'Фильтрация IPv6 выключена в UFW.',
+  'The INPUT chain has rules outside UFW or a custom default policy.':
+    'В цепочке INPUT есть правила вне UFW или изменена политика по умолчанию.',
+  'Custom UFW files or unsupported rules prevent automatic changes.':
+    'Автоматическое изменение заблокировано из-за нестандартных файлов или правил UFW.',
+  'Only part of the rule list could be read. Automatic changes are blocked.':
+    'Получена только часть правил. Автоматическое изменение заблокировано.',
+  'The saved EngiCloud firewall policy cannot be read.':
+    'Не удалось прочитать настройки сетевого экрана, сохранённые EngiCloud.',
+  'The active IPv4 or IPv6 rules could not be verified.':
+    'Не удалось проверить действующие правила IPv4 или IPv6.',
+  'Docker already publishes ports outside EngiCloud control.':
+    'Docker уже публикует порты, которыми EngiCloud не управляет.',
+  'The Docker network configuration is unsupported.':
+    'Текущая конфигурация сети Docker не поддерживается.',
+  Allow: 'Разрешить',
+  Deny: 'Блокировать',
+  Reject: 'Отклонить',
+  Limit: 'Ограничить',
+  Other: 'Другое',
+  Incoming: 'Входящие',
+  Outgoing: 'Исходящие',
+  Forwarded: 'Пересылка',
+  'Any port': 'Любой порт',
+  'Additional conditions': 'Дополнительные условия',
+  'Repeat the SSH check to see the cause and rules.':
+    'Повторите проверку SSH, чтобы увидеть причину и список правил.',
+  'Why the firewall needs review': 'Причина конфликта',
+  'Detected rules': 'Обнаруженные правила',
+  'UFW is active': 'UFW включён',
+  'The list shows recognized UFW and INPUT rules only.':
+    'Показаны только распознанные правила UFW и цепочки INPUT.',
+  'Show less': 'Свернуть',
+  'No UFW user rules found.': 'Пользовательских правил UFW не найдено.',
+  'To keep this firewall, go back and turn off Docker installation.':
+    'Чтобы сохранить сетевой экран, вернитесь к профилю и отключите установку Docker.',
+  'Existing UFW rules': 'Существующие правила UFW',
+  'Permissions from the profile': 'Разрешения из профиля',
+  'Existing UFW rules remain. Docker forwarding uses only the permissions in this plan.':
+    'Правила UFW сохранятся. Для пересылки Docker используются только разрешения из плана.',
+  'I approve replacing UFW rules and allowing SSH from any IP. I have console access.':
+    'Подтверждаю замену правил UFW и доступ к SSH с любого IP. У меня есть доступ к консоли сервера.',
+  'Choose whether to preserve, merge or replace the rules after the SSH check.':
+    'После проверки SSH можно сохранить, объединить или заменить правила.',
+  'This configuration cannot be changed safely. Choose Preserve or review the firewall on the server.':
+    'Безопасно изменить правила не удалось. Выберите «Сохранить» или проверьте сетевой экран на сервере.',
+  'A requested rule overlaps a restriction or changes an existing source. Edit the rule or preserve the current policy.':
+    'Правило пересекается с ограничением или меняет разрешённый источник. Измените правило или выберите «Сохранить».',
+  'Merging would exceed the rule limit. Reduce the number of rules or choose Preserve.':
+    'После объединения правил будет слишком много. Сократите список или выберите «Сохранить».',
   'Keep maintenance mode on after setup': 'Оставить режим обслуживания после настройки',
   'Automatic maintenance pauses alerts during setup and rollback.':
     'На время настройки и отката автоматически включается режим обслуживания. Оповещения приостановлены.',

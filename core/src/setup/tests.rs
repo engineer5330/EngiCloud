@@ -1,4 +1,4 @@
-use super::{model::*, ssh, worker::Action};
+use super::{firewall::Mode, model::*, ssh, worker::Action};
 use std::{env, fs, path::PathBuf, process::Command};
 
 // Run only against a disposable local Ubuntu VM created for this test. This
@@ -119,10 +119,14 @@ async fn disposable_ubuntu() {
         return;
     }
     let id = crate::secret()[..24].to_string();
-    for step in env::var("ENGICLOUD_TEST_STEPS")
-        .unwrap_or_default()
-        .split_whitespace()
-    {
+    let steps = env::var("ENGICLOUD_TEST_STEPS").unwrap_or_default();
+    let mode = match env::var("ENGICLOUD_TEST_FIREWALL_MODE").as_deref() {
+        Ok("merge") => Mode::Merge,
+        Ok("replace") | Err(_) => Mode::Replace,
+        _ => panic!("invalid test mode"),
+    };
+    let original = state.clone();
+    for step in steps.split_whitespace() {
         println!("Checking {step}");
         let action = match step {
             "updates" => Action::Updates,
@@ -130,12 +134,15 @@ async fn disposable_ubuntu() {
             "arm" => Action::Arm {
                 id: id.clone(),
                 firewall: true,
-                hardening: true,
+                mode,
+                proof: state.firewall_hash.clone(),
+                hardening: steps.split_whitespace().any(|s| s == "hardening"),
                 listeners: state.facts.listeners.clone(),
             },
             "firewall" | "edit" => Action::Firewall {
                 id: id.clone(),
                 port: state.facts.ssh_port,
+                mode,
                 rules: if step == "edit" {
                     vec![]
                 } else {
@@ -180,7 +187,13 @@ async fn disposable_ubuntu() {
                     && f.rules.len() == if step == "edit" { 0 } else { 2 }
             ),
             "arm" => assert!(state.pending),
-            "commit" | "restore" => assert!(!state.pending),
+            "restore" => {
+                assert!(!state.pending);
+                assert_eq!(state.facts.firewall_audit, original.facts.firewall_audit);
+                assert_eq!(state.facts.ufw, original.facts.ufw);
+                assert_eq!(state.access_hash, original.access_hash);
+            }
+            "commit" => assert!(!state.pending),
             _ => {}
         }
     }
@@ -225,6 +238,7 @@ fn example() -> Inspection {
             published: vec![],
             docker_guard: false,
             firewall_conflict: false,
+            firewall_audit: Default::default(),
             package_conflict: false,
             network_conflict: false,
             agent: false,
@@ -232,6 +246,7 @@ fn example() -> Inspection {
         pending: false,
         agent_hash: String::new(),
         state_hash: secret(),
+        firewall_hash: secret(),
         access_hash: secret(),
     }
 }
@@ -1029,4 +1044,167 @@ async fn changed_state_rollback_verification_and_crash_recovery() {
             .await
             .unwrap()
     );
+}
+
+fn existing_firewall() -> Inspection {
+    let mut state = example();
+    state.facts.ufw = true;
+    state.facts.firewall_conflict = true;
+    state.facts.firewall_audit = serde_json::from_value(json!({
+        "reasons":["existingUfw"],"inherited":false,
+        "entries":[{"family":4,"action":"deny","direction":"in","protocol":"tcp",
+            "ports":"8080,8500:8600","source":"192.0.2.0/24","destination":"any",
+            "scoped":false,"kernel":false}]
+    }))
+    .unwrap();
+    state
+}
+
+#[test]
+fn firewall_choices_do_not_weaken_existing_restrictions() {
+    use super::firewall::{Choice, Reason};
+    let mut state = existing_firewall();
+    let facts = &mut state.facts;
+    let mut p = profile();
+    p.docker = false;
+    let choice = |mode, p: &Profile, f: &Facts| Choice::new(mode, f, p, &[]);
+    for (port, source, blocked) in [
+        (443, "any", false),
+        (8080, "any", true),
+        (8600, "192.0.2.3", true),
+        (8500, "198.51.100.0/24", false),
+        (8080, "2001:db8::/64", false),
+    ] {
+        p.rules[0].port = port;
+        p.rules[0].source = source.to_string();
+        assert_eq!(
+            choice(Mode::Merge, &p, facts)
+                .issues
+                .contains(&Problem::MergeConflict),
+            blocked
+        );
+        assert!(choice(Mode::Replace, &p, facts).issues.is_empty());
+    }
+    for reason in [
+        Reason::Firewalld,
+        Reason::Nftables,
+        Reason::NftTables,
+        Reason::InputChain,
+        Reason::InvalidPolicy,
+        Reason::CustomUfw,
+        Reason::KernelChanged,
+        Reason::Incomplete,
+    ] {
+        facts.firewall_audit.reasons = vec![reason];
+        for mode in [Mode::Merge, Mode::Replace] {
+            assert!(choice(mode, &p, facts)
+                .issues
+                .contains(&Problem::FirewallConflict));
+        }
+        let keep = choice(Mode::Preserve, &p, facts);
+        assert!(keep.issues.is_empty() && keep.rules.is_empty());
+        assert!(!keep.steps.contains(&Step::Firewall));
+    }
+    assert!(facts.validate().is_ok());
+    facts.firewall_audit.entries[0].ports = "80;unexpected".into();
+    assert_eq!(facts.validate(), Err(Problem::Unsupported));
+    facts.firewall_audit.entries[0].ports = "80".into();
+    facts.firewall_audit.entries[0].source = "not an IP".into();
+    assert_eq!(facts.validate(), Err(Problem::Unsupported));
+    let mut current = example();
+    current.facts.rules = profile().rules;
+    let mut no_ports = profile();
+    no_ports.rules.clear();
+    assert_eq!(
+        choice(Mode::Merge, &no_ports, &current.facts).rules,
+        profile().rules
+    );
+    assert!(choice(Mode::Replace, &no_ports, &current.facts)
+        .rules
+        .is_empty());
+}
+
+#[tokio::test]
+async fn firewall_approval_is_bound_to_a_preview_and_explicit_for_replacement() {
+    let f = Fixture::new().await;
+    let mut state = existing_firewall();
+    let request = |mut request: Value| {
+        request["profile"] = json!(Profile {
+            updates: false,
+            docker: false,
+            ..profile()
+        });
+        request
+    };
+    let route = |plan: &Value| format!("setup/{}/apply", plan["id"].as_str().unwrap());
+    for invalid in [
+        Value::Null,
+        json!({"mode":"replace"}),
+        json!({"mode":"preserve","confirmReplace":true}),
+        json!({"mode":"merge","rules":[]}),
+        json!({"mode":"invalid"}),
+    ] {
+        let (plan, _) = f.preview(&request(f.challenge().await), &state).await;
+        assert_eq!(plan["firewallMode"], "preserve");
+        assert_eq!(plan["choices"].as_array().unwrap().len(), 3);
+        assert!(!plan.to_string().contains(&state.firewall_hash));
+        call(&f.app, "POST", &route(&plan), &f.owner, invalid, 400).await;
+        f.apply(&plan, 410).await;
+    }
+    for mode in ["preserve", "merge", "replace"] {
+        let (plan, mut pipe) = f.preview(&request(f.challenge().await), &state).await;
+        let job = call(
+            &f.app,
+            "POST",
+            &route(&plan),
+            &f.owner,
+            json!({"mode":mode,"confirmReplace":mode=="replace"}),
+            200,
+        )
+        .await;
+        assert!(job["plan"].get("choices").is_none());
+        assert_eq!(job["plan"]["firewallMode"], mode);
+        let steps = &job["plan"]["steps"];
+        inspected(&mut pipe, &state).await;
+        if mode == "preserve" {
+            assert_eq!(*steps, json!(["check", "agent", "finish"]));
+            assert!(matches!(receive(&mut pipe).await, Action::Agent { .. }));
+        } else {
+            assert_eq!(
+                *steps,
+                json!(["check", "firewall", "verify", "agent", "finish"])
+            );
+            let Action::Arm {
+                mode: actual,
+                proof,
+                ..
+            } = receive(&mut pipe).await
+            else {
+                panic!()
+            };
+            assert_eq!(json!(actual), mode);
+            assert_eq!(proof, state.firewall_hash);
+        }
+        pipe.send(&Err::<(), Problem>(Problem::Changed))
+            .await
+            .unwrap();
+        drop(pipe);
+        assert_eq!(f.finished(&plan).await["status"], "failed");
+    }
+    state
+        .facts
+        .firewall_audit
+        .reasons
+        .push(super::firewall::Reason::Firewalld);
+    let (plan, _) = f.preview(&request(f.challenge().await), &state).await;
+    let blocked = call(
+        &f.app,
+        "POST",
+        &route(&plan),
+        &f.owner,
+        json!({"mode":"replace","confirmReplace":true}),
+        400,
+    )
+    .await;
+    assert_eq!(blocked["error"], "firewallConflict");
 }

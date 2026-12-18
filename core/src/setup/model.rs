@@ -1,3 +1,4 @@
+use super::firewall::{Audit, Choice, Mode};
 use crate::nodes::Info;
 use axum::{
     http::StatusCode,
@@ -30,6 +31,8 @@ pub enum Problem {
     PortConflict,
     NetworkConflict,
     FirewallConflict,
+    MergeConflict,
+    MergeLimit,
     AgentConflict,
     NameConflict,
     Changed,
@@ -180,7 +183,7 @@ pub struct Rule {
 }
 
 impl Rule {
-    fn overlaps(&self, other: &Self) -> bool {
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
         if self.port != other.port || self.protocol != other.protocol {
             return false;
         }
@@ -204,7 +207,7 @@ impl Rule {
             _ => false,
         }
     }
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         if self.port == 0 || (self.protocol == Transport::Tcp && matches!(self.port, 2375 | 2376)) {
             return false;
         }
@@ -265,7 +268,7 @@ impl Profile {
         }
         self.validate_rules()
     }
-    fn validate_rules(&self) -> Outcome<()> {
+    pub(super) fn validate_rules(&self) -> Outcome<()> {
         if self.rules.len() > 32 || !self.firewall && !self.rules.is_empty() {
             return Err(Problem::Invalid);
         }
@@ -330,6 +333,8 @@ pub struct Facts {
     pub published: Vec<u16>,
     pub docker_guard: bool,
     pub firewall_conflict: bool,
+    #[serde(default, skip_serializing_if = "Audit::empty")]
+    pub firewall_audit: Audit,
     pub package_conflict: bool,
     pub network_conflict: bool,
     pub agent: bool,
@@ -339,6 +344,7 @@ impl Facts {
         if !matches!(self.release.as_str(), "22.04" | "24.04")
             || !matches!(self.arch.as_str(), "amd64" | "arm64")
             || self.ssh_port == 0
+            || !self.firewall_audit.valid()
             || self.rules.len() > 32
             || self.rules.iter().any(|r| !r.valid())
             || self.published.len() > 128
@@ -366,7 +372,11 @@ impl Facts {
         if profile.docker && self.package_conflict {
             issues.push(Problem::PackageConflict)
         }
-        if profile.docker && self.docker.is_empty() && self.ufw && !profile.firewall {
+        if profile.docker
+            && self.docker.is_empty()
+            && (self.ufw || self.firewall_conflict)
+            && !profile.firewall
+        {
             issues.push(Problem::NetworkConflict);
         }
         if profile.firewall {
@@ -395,6 +405,7 @@ pub struct Inspection {
     pub pending: bool,
     // Never include these server proofs in browser responses or job history.
     pub state_hash: String,
+    pub firewall_hash: String,
     pub access_hash: String,
     pub agent_hash: String,
 }
@@ -436,6 +447,10 @@ pub struct Plan {
     pub info: Info,
     pub profile: Profile,
     pub facts: Facts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firewall_mode: Option<Mode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
     pub issues: Vec<Problem>,
     pub steps: Vec<Step>,
     pub expires_at: i64,

@@ -37,17 +37,19 @@ class RemotePolicyTest(unittest.TestCase):
     def test_managed_ufw_changes_only_the_rules_that_differ(self):
         with (patch.object(vps, 'policy', return_value=dict(ssh=22, rules=[TCP, UDP])),
               patch.object(vps, 'ssh_port', return_value=22),
-              patch.object(vps, 'firewall_conflict', return_value=False),
+              patch.object(vps, 'guard_state', return_value=dict(firewall=True, mode='replace', proof='test')),
+              patch.object(vps, 'kernel_rules', return_value={}),
+              patch.object(vps, 'check_firewall', return_value=dict(reasons=[], inherited=False)),
               patch.object(vps, 'docker_info', return_value=('', '', [], False)),
               patch.object(vps, 'ufw_enabled', return_value=True),
               patch.object(vps, 'live_rules_match', return_value=True) as verify,
               patch.object(vps, 'write'), patch.object(vps, 'digest', return_value=''),
               patch.object(vps, 'run') as run, patch.object(vps, 'ufw_rule') as rule):
-            vps.firewall(dict(port=22, rules=[TCP, UDP]))
+            vps.firewall(dict(port=22, rules=[TCP, UDP], mode='replace', id='test'))
             run.assert_not_called()
             rule.assert_not_called()
             verify.assert_called_once_with(22, [TCP, UDP])
-            vps.firewall(dict(port=22, rules=[TCP]))
+            vps.firewall(dict(port=22, rules=[TCP], mode='replace', id='test'))
             rule.assert_called_once_with(UDP, delete=True)
             run.assert_not_called()
             verify.assert_called_with(22, [TCP])
@@ -163,12 +165,11 @@ class RemotePolicyTest(unittest.TestCase):
             wait.assert_called_once()
 
     def test_automatic_rollback_reloads_a_previously_enabled_ufw(self):
-        state = dict(active=True, firewall=True, hardening=False, files=[])
+        state = dict(active=True, firewall=True, hardening=False, files=[], kernel='prior')
         with (patch.object(vps, 'guard_state', return_value=state),
               patch.object(vps, 'run') as run,
               patch.object(vps, 'ufw_enabled', return_value=True),
-              patch.object(vps, 'policy', return_value={'ssh': 22, 'rules': []}),
-              patch.object(vps, 'live_rules_match', return_value=False),
+              patch.object(vps, 'kernel_rules', return_value={}),
               patch.object(vps, 'disarm') as disarm):
             with self.assertRaises(vps.Failure):
                 vps.restore()
@@ -177,14 +178,17 @@ class RemotePolicyTest(unittest.TestCase):
             disarm.assert_not_called()
 
     def test_rollback_verifies_the_kernel_before_removing_the_snapshot(self):
-        state = dict(active=True, firewall=True, hardening=False, files=[])
+        original = {('ufw', 'INPUT'): ['-P INPUT DROP']}
+        state = dict(active=True, firewall=True, hardening=False, files=[], proof='original',
+                     kernel=vps.kernel_digest(original))
         with (
             TemporaryDirectory() as tmp,
             patch.object(vps, 'guard_state', return_value=state) as guard,
             patch.object(vps, 'run') as run,
             patch.object(vps, 'ufw_enabled', return_value=True),
-            patch.object(vps, 'policy', return_value={'ssh': 2202, 'rules': [TCP]}),
-            patch.object(vps, 'live_rules_match', side_effect=[False, True]) as live,
+            patch.object(vps, 'policy', side_effect=AssertionError('No prior EngiCloud policy')),
+            patch.object(vps, 'kernel_rules', return_value=original) as live,
+            patch.object(vps, 'firewall_proof', return_value='original') as proof,
             patch.object(vps, 'HOOK', Path(tmp) / 'docker.py'),
             patch.object(vps, 'clear_chains') as clear,
             patch.object(vps, 'disarm') as disarm,
@@ -192,8 +196,8 @@ class RemotePolicyTest(unittest.TestCase):
             vps.restore()
             guard.assert_called_once_with(None)
             run.assert_any_call('ufw', 'reload', seconds=None, error='firewall')
-            self.assertEqual(live.call_count, 2)
-            live.assert_called_with(2202, [TCP])
+            live.assert_called()
+            proof.assert_called_once_with(original, True)
             clear.assert_called_once()
             disarm.assert_called_once()
 
@@ -205,3 +209,105 @@ class RemotePolicyTest(unittest.TestCase):
             with self.assertRaisesRegex(vps.Failure, 'updateConflict'):
                 vps.updates()
             refresh.assert_not_called()
+
+
+class ExistingFirewallTest(unittest.TestCase):
+    def test_inventory_ignores_comments_and_keeps_order_protocol_and_scope(self):
+        rules = """*filter
+:ufw-user-input - [0:0]
+### RULES ###
+### tuple ### allow tcp 22 0.0.0.0/0 any 192.0.2.1 OpenSSH - in comment=discard-this
+-A ufw-user-input -p tcp --dport 22 -s 192.0.2.1 -j ACCEPT -m comment --comment 'dapp_OpenSSH'
+### tuple ### deny udp 8000:8010 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p udp -m multiport --dports 8000:8010 -j DROP
+### END RULES ###
+-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN
+COMMIT
+"""
+        with TemporaryDirectory() as folder:
+            file = Path(folder) / 'user.rules'
+            file.write_text(rules)
+            with patch.object(vps, 'UFW_FILES', [file]):
+                entries, issue = vps.read_ufw()
+                self.assertIsNone(issue)
+                self.assertEqual([e['action'] for e in entries], ['allow', 'deny'])
+                self.assertEqual(entries[0]['source'], '192.0.2.1')
+                self.assertEqual(entries[1]['ports'], '8000:8010')
+                self.assertNotIn('OpenSSH', str(entries))
+                self.assertNotIn('discard-this', str(entries))
+                file.write_text(rules.replace('--dport 22', '--dport 23'))
+                self.assertEqual(vps.read_ufw()[1], 'customUfw')
+                file.write_text(rules.replace('### END RULES ###', '-A ufw-user-input -j ACCEPT\n### END RULES ###'))
+                self.assertEqual(vps.read_ufw()[1], 'customUfw')
+                file.write_text('X' * (512 * 1024 + 1))
+                self.assertEqual(vps.read_ufw()[1], 'incomplete')
+
+    def test_merge_keeps_scoped_ssh_and_deduplicates_each_family(self):
+        ssh = vps.ufw_entry('### tuple ### limit tcp 22 0.0.0.0/0 any 192.0.2.0/24 in', 4)
+        https = vps.ufw_entry('### tuple ### allow tcp 443 0.0.0.0/0 any 0.0.0.0/0 in', 4)
+        additions = vps.merge_additions([ssh, https], [TCP, UDP], 22, False)
+        self.assertEqual(additions, {4: [UDP], 6: [TCP]})
+        self.assertEqual(vps.merge_additions([], [], 22, False)[4][0]['port'], 22)
+        self.assertEqual(vps.merge_additions([ssh], [], 22, True), {4: [], 6: []})
+        for action in ['deny', 'limit', 'reject']:
+            with self.assertRaisesRegex(vps.Failure, 'firewallConflict'):
+                vps.merge_additions([{**https, 'action': action}], [TCP], 22, True)
+        with self.assertRaisesRegex(vps.Failure, 'firewallConflict'):
+            vps.merge_additions([{**https, 'source': '192.0.2.1'}], [TCP], 22, True)
+
+    def test_unverified_or_changed_firewalls_are_never_overwritten(self):
+        audit = {'reasons': ['existingUfw']}
+        with (patch.object(vps, 'policy', return_value={}),
+              patch.object(vps, 'ssh_port', return_value=22),
+              patch.object(vps, 'ufw_enabled', return_value=True),
+              patch.object(vps, 'audit_firewall', return_value=(audit, 'latest'))):
+            for mode in ('merge', 'replace'):
+                audit['reasons'] = ['existingUfw']
+                self.assertIs(vps.check_firewall(mode, 'latest'), audit)
+                with self.assertRaisesRegex(vps.Failure, 'changed'):
+                    vps.check_firewall(mode, 'stale')
+                for reason in ('customUfw', 'kernelChanged', 'inputChain', 'unreadable',
+                               'nftables', 'firewalld', 'incomplete', 'invalidPolicy'):
+                    audit['reasons'] = ['existingUfw', reason]
+                    with self.assertRaisesRegex(vps.Failure, 'firewallConflict'):
+                        vps.check_firewall(mode, 'latest')
+            audit['reasons'] = ['defaultsChanged']
+            with self.assertRaisesRegex(vps.Failure, 'firewallConflict'):
+                vps.check_firewall('merge', 'latest')
+            self.assertIs(vps.check_firewall('replace', 'latest'), audit)
+
+    def test_observed_rules_never_copy_untrusted_text(self):
+        observed = vps.input_entry('-A INPUT -s 192.0.2.1/32 -p tcp --dport 1234 -j DROP -m comment --comment private', 4)
+        self.assertEqual(observed['action'], 'deny')
+        self.assertEqual(observed['source'], '192.0.2.1')
+        self.assertNotIn('private', str(observed))
+        rule = vps.input_entry('-A INPUT -j external-chain', 4)
+        self.assertEqual(rule['action'], 'other')
+        self.assertNotIn('external-chain', str(rule))
+
+    def test_rules_render_for_only_the_correct_family(self):
+        for family, rule in ((4, TCP), (6, TCP), (4, UDP), (6, V6)):
+            text = vps.render_allow(rule, family)
+            row = vps.ufw_entry(text.splitlines()[1], family)
+            self.assertEqual((row['source'],row['ports']), (rule['source'],str(rule['port'])))
+            self.assertTrue(vps.tuple_matches(row, text.splitlines()[2:]))
+        with self.assertRaises(ValueError):
+            vps.render_allow(UDP, 6)
+
+    def test_inactive_ssh_rules_must_admit_the_connected_source(self):
+        limited = vps.ufw_entry('### tuple ### limit tcp 2222 0.0.0.0/0 any 192.0.2.0/24 in', 4)
+        deny = vps.ufw_entry('### tuple ### deny tcp 2222 0.0.0.0/0 any 0.0.0.0/0 in', 4)
+        self.assertTrue(vps.admits_ssh([limited, deny], 2222, '192.0.2.3'))
+        self.assertFalse(vps.admits_ssh([deny, limited], 2222, '192.0.2.3'))
+        self.assertFalse(vps.admits_ssh([limited], 2222, '198.51.100.2'))
+        self.assertTrue(vps.admits_ssh([limited], 22, '198.51.100.2'))
+
+    def test_abort_before_first_write_does_not_roll_back_an_external_change(self):
+        state = dict(firewall=True, active=True, started=False, files=['unrelated'])
+        with (patch.object(vps, 'guard_state', return_value=state),
+              patch.object(vps, 'run') as run, patch.object(vps, 'write') as write,
+              patch.object(vps, 'disarm') as disarm):
+            vps.restore()
+            run.assert_not_called()
+            write.assert_not_called()
+            disarm.assert_called_once()

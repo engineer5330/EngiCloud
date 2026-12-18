@@ -138,6 +138,7 @@ impl Job {
 
     async fn execute(&mut self, app: &App, pipe: &mut Pipe, before: &Inspection) -> Outcome<()> {
         let profile = self.plan.profile.clone();
+        let mode = self.plan.firewall_mode.ok_or(Problem::Invalid)?;
         let id = self.plan.id.clone();
         let port = before.facts.ssh_port;
         for step in self.plan.steps.clone() {
@@ -147,6 +148,8 @@ impl Job {
                 pipe.perform(Action::Arm {
                     id: id.clone(),
                     firewall: profile.firewall,
+                    mode,
+                    proof: before.firewall_hash.clone(),
                     hardening: profile.harden(),
                     listeners: before.facts.listeners.clone(),
                 })
@@ -166,6 +169,7 @@ impl Job {
                     pipe.perform(Action::Firewall {
                         id: id.clone(),
                         rules: profile.rules.clone(),
+                        mode,
                         port,
                     })
                     .await?
@@ -319,6 +323,7 @@ impl Job {
                 || f.ssh_conflict != before.facts.ssh_conflict
                 || f.ufw != self.plan.facts.ufw
                 || f.firewall_conflict != self.plan.facts.firewall_conflict
+                || f.firewall_audit != before.facts.firewall_audit
                 || f.docker_guard != self.plan.facts.docker_guard
                 || f.rules != self.plan.facts.rules
             {

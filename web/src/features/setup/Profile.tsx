@@ -240,7 +240,7 @@ export function Profile({
             'firewall',
             Shield,
             'UFW firewall',
-            'Deny other incoming connections and check Docker port forwarding.',
+            'Choose whether to preserve, merge or replace the rules after the SSH check.',
           )
         )}
         {value.firewall && <Rules rules={value.rules} change={(rules) => change({ ...value, rules })} />}

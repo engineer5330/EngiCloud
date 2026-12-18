@@ -45,6 +45,59 @@ export interface PreviewRequest {
   profile: SetupProfile
 }
 
+export type FirewallMode = 'preserve' | 'merge' | 'replace'
+
+export type FirewallReason =
+  | 'existingUfw'
+  | 'inactiveRules'
+  | 'policyChanged'
+  | 'defaultsChanged'
+  | 'sshChanged'
+  | 'sshRestricted'
+  | 'hookChanged'
+  | 'kernelChanged'
+  | 'firewalld'
+  | 'nftables'
+  | 'nftTables'
+  | 'ipv6Off'
+  | 'inputChain'
+  | 'customUfw'
+  | 'incomplete'
+  | 'invalidPolicy'
+  | 'unreadable'
+  | 'dockerPublished'
+  | 'dockerNetwork'
+
+export interface FirewallEntry {
+  family: 4 | 6
+  action: 'allow' | 'deny' | 'reject' | 'limit' | 'other'
+  protocol: PortRule['protocol'] | 'any' | 'other'
+  ports: string
+  source: string
+  destination: string
+  direction: 'in' | 'out' | 'route'
+  scoped: boolean
+  kernel: boolean
+}
+export interface FirewallAudit {
+  entries: FirewallEntry[]
+  reasons: FirewallReason[]
+  inherited: boolean
+}
+
+export interface FirewallChoice {
+  mode: FirewallMode
+  conflicts: number[]
+  rules: PortRule[]
+  issues: string[]
+  steps: SetupStep[]
+}
+
+export interface FirewallApproval {
+  mode: FirewallMode
+  confirmReplace: boolean
+}
+
 export interface HostFacts {
   release: string
   arch: string
@@ -63,6 +116,7 @@ export interface HostFacts {
   published: number[]
   dockerGuard: boolean
   firewallConflict: boolean
+  firewallAudit?: FirewallAudit
   packageConflict: boolean
   networkConflict: boolean
   agent: boolean
@@ -79,6 +133,8 @@ export interface SetupPlan {
   serverId: string | null
   info: SetupInfo
   profile: SetupProfile
+  firewallMode?: FirewallMode
+  choices?: FirewallChoice[]
   facts: HostFacts
   issues: string[]
   steps: SetupStep[]
@@ -102,11 +158,11 @@ export interface SetupService {
   list(server?: string): Promise<{
     available: boolean
     jobs: SetupJob[]
-    examples?: { ip: string; release: string; rollback?: boolean }[]
+    examples?: { ip: string; release: string; rollback?: boolean; existingUfw?: boolean }[]
   }>
   key(target: SshTarget, password: string): Promise<HostCheck>
   preview(input: PreviewRequest): Promise<SetupPlan>
-  apply(id: string): Promise<SetupJob>
+  apply(id: string, approval?: FirewallApproval): Promise<SetupJob>
   cancel(id: string): Promise<void>
 }
 

@@ -104,3 +104,61 @@ it('expires unused plans, cancels abandoned ones and simulates rollback without 
   expect((await setup.list()).jobs[0].problem).toBe('restored')
   expect((await servers.list()).some((s) => s.name === 'VPS')).toBe(false)
 })
+
+async function inspectExternal(setup: SetupService, port = 443) {
+  const { id, fingerprint } = await setup.key({ ip: '203.0.113.112', port: 22, user: 'ubuntu' }, dummy)
+  return setup.preview({
+    id,
+    fingerprint,
+    replaceKey: false,
+    access: { method: 'key', secret: dummy, sudoPassword: '' },
+    info,
+    profile: { ...profile, rules: [{ port, protocol: 'tcp', source: 'any' }] },
+  })
+}
+
+it.each(['preserve', 'merge', 'replace'] as const)(
+  'applies only the selected %s policy',
+  async (mode) => {
+    vi.useFakeTimers()
+    const { setup } = createMock()
+    const plan = await inspectExternal(setup)
+    expect(plan.firewallMode).toBe('preserve')
+    expect(plan.facts.firewallAudit?.reasons).toEqual(['existingUfw'])
+    expect(plan.facts.firewallAudit?.entries).toHaveLength(7)
+    // Mutating the browser's preview cannot change the stored approval.
+    plan.choices?.find((c) => c.mode === mode)?.rules.splice(0)
+    const job = await setup.apply(plan.id, { mode, confirmReplace: mode === 'replace' })
+    expect(job.plan.choices).toBeUndefined()
+    expect(job.plan.steps.includes('firewall')).toBe(mode !== 'preserve')
+    vi.advanceTimersByTime(10_000)
+    const result = (await setup.list()).jobs[0].result!
+    expect(result.firewallAudit?.entries.some((e) => e.ports === '8080' && e.action === 'deny')).toBe(
+      mode !== 'replace',
+    )
+    expect(result.firewallAudit?.entries.some((e) => e.ports === '443')).toBe(mode !== 'preserve')
+    expect(result.firewallAudit?.inherited).toBe(mode === 'merge')
+    expect(result.firewallConflict).toBe(mode === 'preserve')
+    if (mode === 'preserve') expect(result.firewallAudit).toEqual(plan.facts.firewallAudit)
+  },
+)
+
+it('blocks conflicting merges and requires fresh explicit replacement approval', async () => {
+  const { setup } = createMock()
+  const blocked = await inspectExternal(setup, 8080)
+  expect(blocked.choices?.find((c) => c.mode === 'merge')).toMatchObject({
+    conflicts: [5, 6],
+    issues: ['mergeConflict'],
+  })
+  await expect(setup.apply(blocked.id, { mode: 'merge', confirmReplace: false })).rejects.toThrow(
+    'mergeConflict',
+  )
+  const retry = await inspectExternal(setup)
+  await expect(setup.apply(retry.id, { mode: 'replace', confirmReplace: false })).rejects.toThrow(
+    'invalid',
+  )
+  await expect(setup.apply(retry.id, { mode: 'replace', confirmReplace: true })).rejects.toThrow(
+    'expired',
+  )
+  expect((await setup.list()).jobs).toHaveLength(0)
+})

@@ -24,13 +24,15 @@ import { isLive } from '@/services/api'
 import {
   running,
   type SetupPlan,
+  type FirewallChoice,
   type SetupJob,
   type SshTarget,
   type PortRule,
   type HostFacts,
 } from '@/services/api/setup'
 import type { Server } from '@/types'
-import { problem, sameRule, stepNames } from './model'
+import { problem, sameRule, stepNames, modeLabels } from './model'
+import { DetectedRules, FirewallReview } from './Firewall'
 
 const statusText: Record<SetupJob['status'], Key> = {
   running: 'In progress',
@@ -157,11 +159,21 @@ export function TargetSummary({ name, target }: { name: string; target: SshTarge
     </div>
   )
 }
-export function Review({ plan }: { plan: SetupPlan }) {
+export function Review({
+  plan,
+  selectChoice,
+}: {
+  plan: SetupPlan
+  selectChoice: (choice: FirewallChoice) => void
+}) {
   const t = useT()
   const { facts, profile, issues } = plan
+  const replace = plan.firewallMode === 'replace'
+  const retain =
+    plan.firewallMode === 'merge' && (facts.firewallConflict || facts.firewallAudit?.inherited)
   const restricted =
-    profile.firewall && !facts.ufw
+    profile.firewall &&
+    (!facts.ufw || (replace && (facts.firewallConflict || facts.firewallAudit?.inherited)))
       ? (facts.listeners ?? []).filter(
           (p) =>
             !(p.port === facts.sshPort && p.protocol === 'tcp') &&
@@ -174,13 +186,15 @@ export function Review({ plan }: { plan: SetupPlan }) {
     profile.docker && facts.docker && facts.compose && t('Docker Engine and Compose'),
     facts.agent && !issues.includes('agentConflict') && t('Existing agent verified'),
   ].filter(Boolean)
-  const removed = profile.firewall
-    ? facts.rules.filter((r) => !profile.rules.some((p) => sameRule(r, p)))
-    : []
+  const removed =
+    replace && !facts.firewallConflict
+      ? facts.rules.filter((r) => !profile.rules.some((p) => sameRule(r, p)))
+      : []
   return (
     <>
       <TargetSummary name={plan.name} target={plan.target} />
       <Facts facts={facts} />
+      <FirewallReview plan={plan} selectChoice={selectChoice} />
       {installed.length > 0 && (
         <div className="setup-section">
           <h3>{t('Already installed')}</h3>
@@ -208,10 +222,20 @@ export function Review({ plan }: { plan: SetupPlan }) {
             <Steps plan={plan} />
           </div>
           {profile.firewall && (
-            <div className="setup-section">
-              <h3>{t('Allowed inbound ports')}</h3>
-              <RulesSummary rules={profile.rules} sshPort={facts.sshPort} />
-              {!profile.rules.length && (
+            <div className="setup-section" key={plan.firewallMode}>
+              <h3>{t(retain ? 'Permissions from the profile' : 'Allowed inbound ports')}</h3>
+              <RulesSummary
+                rules={profile.rules}
+                sshPort={retain && facts.ufw ? undefined : facts.sshPort}
+              />
+              {retain && (
+                <p className="muted text-xs">
+                  {t(
+                    'Existing UFW rules remain. Docker forwarding uses only the permissions in this plan.',
+                  )}
+                </p>
+              )}
+              {!retain && !profile.rules.length && (
                 <p className="text-xs">
                   {t('Only SSH will accept new connections unless you add more ports.')}
                 </p>
@@ -233,11 +257,15 @@ export function Review({ plan }: { plan: SetupPlan }) {
                 <>
                   <h3 className="warning">{t('Rules to remove')}</h3>
                   <RulesSummary rules={removed} />
-                  <label className="setup-check">
-                    <input type="checkbox" required />
-                    {t('I approve removing these rules.')}
-                  </label>
                 </>
+              )}
+              {replace && (
+                <label className="setup-check warning">
+                  <input type="checkbox" name="replaceFirewall" required />
+                  {t(
+                    'I approve replacing UFW rules and allowing SSH from any IP. I have console access.',
+                  )}
+                </label>
               )}
             </div>
           )}
@@ -334,11 +362,18 @@ function Progress({ job }: { job: SetupJob }) {
           </p>
         )}
       </div>
+      {job.plan.firewallMode && (
+        <p className="row text-xs muted">
+          {t('Firewall rules')} · {t(modeLabels[job.plan.firewallMode])}
+        </p>
+      )}
       {job.result && (
         <>
           <Facts facts={job.result} />
-          {job.result.ufw && !job.result.firewallConflict && (
-            <RulesSummary rules={job.result.rules} sshPort={job.result.sshPort} />
+          {job.result.firewallAudit || job.result.firewallConflict ? (
+            <DetectedRules facts={job.result} />
+          ) : (
+            job.result.ufw && <RulesSummary rules={job.result.rules} sshPort={job.result.sshPort} />
           )}
         </>
       )}
@@ -469,8 +504,8 @@ export function AccessRules({ server }: { server: Server }) {
           <span className="muted text-xs">
             {t('Last verified')} · {dateTime(job.updated, prefs, 'both')}
           </span>
-          {facts.firewallConflict ? (
-            <p className="warning">{t(problem('firewallConflict'))}</p>
+          {facts.firewallAudit || facts.firewallConflict ? (
+            <DetectedRules facts={facts} showEmpty />
           ) : facts.ufw ? (
             <RulesSummary rules={facts.rules} sshPort={facts.sshPort} />
           ) : (
