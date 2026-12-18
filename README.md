@@ -59,17 +59,26 @@ pnpm dev
 
 | Команда | Назначение |
 | --- | --- |
+| `cargo fmt --all --check` | Проверка форматирования Rust без записи |
 | `cargo test --workspace --locked` | Rust Core, подготовка VPS, протокол регистрации, агент |
 | `python3 -B -m unittest discover -s deploy -v` | Проверка SSH, правил UFW и Docker, отката и развёртывания без подключения к серверам |
 | `pnpm typecheck` | TypeScript strict |
 | `pnpm lint` | ESLint, предупреждения запрещены |
 | `pnpm test` | Vitest, расчёты и поведение модели |
-| `pnpm test:e2e` | Playwright, пользовательские сценарии и шесть размеров экрана |
-| `pnpm format` | Prettier |
+| `pnpm test:e2e` | Playwright, демо и шесть размеров экрана |
+| `pnpm test:core` | Playwright, локальный Core, временная база и реальный API |
+| `pnpm format:check` | Проверка Prettier без записи |
+| `pnpm format` | Переформатирование всего frontend с записью на диск |
 | `pnpm build` | Проверка типов и production-сборка в web/dist |
 | `pnpm --dir web exec vite preview` | Локальная проверка собранного приложения |
 
 Перед первым запуском Playwright установите Chromium с помощью `pnpm --dir web exec playwright install chromium`. Для уже установленного Google Chrome подойдёт `PW_CHANNEL=chrome pnpm test:e2e` в macOS или Linux. Тесты сами запускают Vite при необходимости. Скриншоты сохраняются в `web/test-results`. При статическом размещении направляйте неизвестные пути на `index.html` для поддержки маршрутов SPA.
+
+Для [проверки с Core](docs/DEPLOYMENT.md#локальная-проверка-с-временной-базой) нужны также стабильный Rust и Python 3.10+. Запустите `pnpm test:core` отдельно от демо. На Mac с установленным Chrome подойдёт `PW_CHANNEL=chrome pnpm test:core`.
+
+[EngiCloud checks](.github/workflows/checks.yml) выполняет проверки Rust, Python, форматирования, ESLint, Vitest, сборку панели с API и оба набора Playwright в pull request. Workflow можно запустить вручную. Токен имеет доступ к содержимому только для чтения. Публикация и активация в него не входят.
+
+Перед слиянием передайте изменения независимому ревьюеру с [критериями проверки](REVIEW.md). В [шаблоне PR](.github/pull_request_template.md) укажите результаты, пропуски и риски. Обязательный статус `verify` и одобрения настраиваются в правилах ветки на GitHub отдельно.
 
 ## Обновление через GitHub
 
@@ -77,7 +86,7 @@ pnpm dev
 
 1. Отправьте изменения frontend в `main`. Можно также открыть [Publish EngiCloud](https://github.com/engineer5330/EngiCloud/actions/workflows/publish.yml), выбрать **Run workflow** и ветку `main`.
 2. Дождитесь успешного завершения заданий **build** и **publish**. GitHub Actions помещает проверенную сборку и SHA исходного коммита в отдельную ветку `site`.
-3. В корне проекта на Mac запустите `pnpm deploy:site`. Команда загрузит последнюю успешную сборку из GitHub независимо от локальных изменений и передаст её на сервер через существующий SSH-профиль `site`. В конце она напечатает опубликованную ревизию.
+3. В корне проекта на Mac запустите `pnpm deploy:site --expect-revision <SHA>`, заменив `<SHA>` полным хешем исходного коммита. Команда сверит ревизию опубликованной сборки перед отправкой через SSH-профиль `site`. Вызов без флага по-прежнему выбирает последнюю успешную публикацию.
 
 Для возврата к предыдущей версии выполните `pnpm rollback:site`. Подробности в [инструкции публикации](docs/DEPLOYMENT.md). Сервер не получает доступа к закрытому репозиторию. После завершения workflow действующая версия меняется только при выполнении команды публикации на Mac.
 
@@ -101,4 +110,4 @@ ENGICLOUD_URL=https://panel.example.invalid/projects/engicloud pnpm --dir web ex
 
 ## Документация
 
-[Архитектура](docs/ARCHITECTURE.md) · [Дизайн](docs/DESIGN.md) · [Контракты API](docs/API.md) · [Планы](docs/ROADMAP.md) · [Правила разработки](AGENTS.md)
+[Архитектура](docs/ARCHITECTURE.md) · [Дизайн](docs/DESIGN.md) · [Контракты API](docs/API.md) · [Планы](docs/ROADMAP.md) · [Правила разработки](AGENTS.md) · [Навыки проекта](.agents/skills) · [Ревью](REVIEW.md)

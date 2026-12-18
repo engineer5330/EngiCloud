@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run src",
     "test:e2e": "playwright test",
+    "format:check": "prettier --check src tests *.ts *.js *.json index.html",
     "format": "prettier --write src tests *.ts *.js *.json index.html"
   },
   "dependencies": {

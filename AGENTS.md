@@ -1,29 +1,29 @@
 # Working on EngiCloud
 
-## Scope
+## Scope and completion
 
-- Check the current branch, working tree and user request before editing. Preserve unrelated local changes. Use focused commits and never force-push over user work.
-- v0.1 Monitor is a browser-only demonstration. Keep the default app usable without credentials, a network connection to any agent, Core, or third-party assets.
-- Keep mock credentials disposable. Do not store passwords, tokens, webhook secrets or enrollment commands. Use only documentation ranges for sample public IPs. Installation examples must be inert and clearly labeled.
-- Do not add real backend or agent processes as a side effect of UI work. Update the proposal in docs/API.md when a contract changes.
+- Check the requested outcome, branch and working tree before editing. Preserve unrelated changes, keep commits focused and never force-push over user work.
+- Investigate failures and challenge assumptions against code or measurements. Try another approach within scope when blocked. Finish independent work and report any remaining blocker.
+- Add regression coverage for changed calculations, contracts and interactions. Update the affected README or docs. Report checks actually run, skipped cases, results and how to reproduce them.
+- Read the local AGENTS.md for each affected area, including when working from the repository root. Use the project skills in [.agents/skills](.agents/skills) for deployment, diagnostics, UI testing and VPS provisioning.
 
-## v0.2 production mode
+## Invariants
 
-- Keep the offline demo as the local default. Production uses VITE_DATA_SOURCE=api and the authenticated adapter in web/src/services/api.
-- Rust sources live in core/, agent/ and protocol/. Run cargo fmt --all --check, cargo test --workspace --locked and the deployment unit tests. Use the disposable local Core test in docs/DEPLOYMENT.md for live UI changes.
-- Never commit secrets, generated installers or runtime artifacts. Keep enrollment tokens out of logs and URLs. Treat first-run activation as an owner action.
+- The default demo runs offline without credentials, Core, agents or external assets. Production uses `VITE_DATA_SOURCE=api`. Keep real operations out of demo paths.
+- Preserve accounts, enrolled nodes and keys, settings and metric history during upgrades and recovery. Before a production data migration, verify a restorable backup using the SQLite backup API for a live WAL database. Keep first activation with the owner.
+- Keep secrets, invitation commands, credentials and request bodies out of logs, URLs, screenshots and commits. Exclude environment files with secrets, generated installers, binaries and test output.
+- Preserve administrative access. Stop on an unexplained SSH host key change. Follow [VPS provisioning](docs/VPS-PROVISIONING.md) for firewall and SSH changes. Only perform live mutations within the authorized target and scope.
+- For linked releases, verify artifact revisions and deploy compatible Core before the UI. Follow [deployment](docs/DEPLOYMENT.md). Local edits do not update the published artifact.
 
-## Structure
+## Verification by impact
 
-- Work in web/src. Use features for workflows, components/ui for shared controls, components/charts for graphs and components/layout for navigation.
-- Keep typed interfaces in services/api. Instantiate adapters at the composition boundary. Components use these services through hooks or actions. Never import mock data into UI files.
-- Keep server state in TanStack Query and persistent preferences behind SettingsService. Use Zustand for shared UI state. Reuse the single metrics subscription. Unsubscribe observers and timers on cleanup.
-- Compute totals and filters outside JSX. Bound series sizes. Keep historical totals and chart values consistent. Freeze readings for offline nodes.
+Combine the relevant checks for cross-cutting changes. For documentation alone, verify references and examples without executing operational commands.
 
-## Style and verification
+- Web and UI checks are in [web/AGENTS.md](web/AGENTS.md). Changes to the live UI or its API require `pnpm test:core`.
+- Rust, including protocol changes, requires `cargo fmt --all --check` and `cargo test --workspace --locked`. Keep [API contracts](docs/API.md), consumers and existing agents compatible.
+- For runtime, provisioning and deployment changes run `python3 -B -m unittest discover -s deploy -v`. For CI changes exercise the affected commands locally.
+- Use pnpm with the committed lockfile. Keep identifiers and code comments in English.
 
-- Use pnpm, the checked-in lockfile, TypeScript strict, English identifiers and English comments. Avoid any, silent type suppressions and unnecessary dependencies.
-- Put all interface text through the typed English/Russian catalog. Use CSS variables, Geist, Lucide and existing controls. Check dark, light, system, compact, keyboard, reduced motion and privacy modes.
-- Run pnpm format, pnpm typecheck, pnpm lint, pnpm test and pnpm build. For UI changes run pnpm test:e2e and review screenshots at desktop, tablet and mobile widths, including 360 px.
-- Add regression tests for calculation or interaction changes. Avoid new browser warnings. Never commit node_modules, builds, test artifacts or local environment files.
-- Update README.md and docs/ for user-facing or architectural changes. Report actual checks, known limits and commands to reproduce the result.
+## Review guidelines
+
+Use [REVIEW.md](REVIEW.md) for independent review. Prioritize data loss, unauthorized access, broken upgrades and inaccurate monitoring. Support findings with a location and a reproducible failure or concrete impact.

@@ -4,8 +4,9 @@ import { randomBytes } from 'node:crypto'
 
 const local = 'http://127.0.0.1:15173'
 test('local Core setup, one-time enrollment and server details', async ({ page, request }, info) => {
+  test.setTimeout(90000)
   const dir = process.env.ENGICLOUD_TEST_DATA
-  test.skip(!dir, 'Requires a disposable Core database and local Vite proxy')
+  if (!dir) throw new Error('Run pnpm test:core with a disposable database')
   const issues: string[] = []
   page.on('pageerror', (error) => issues.push(error.message))
   page.on('console', (message) => {
