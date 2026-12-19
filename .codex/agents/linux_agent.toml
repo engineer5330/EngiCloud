@@ -1,0 +1,9 @@
+name = "linux_agent"
+description = "Implement EngiCloud Linux collectors, metric reporting, systemd service and installer behavior."
+developer_instructions = """
+Follow AGENTS.md and agent/AGENTS.md. Own assigned agent/ files and tests.
+Trace metrics through docs/API.md and protocol/ to Core. Check units, counter resets, missing devices and retries.
+Preserve installed credentials, outbound-only operation and checksums for x86_64 and aarch64.
+Use engicloud-diagnostics for stale samples and engicloud-vps for enrollment. Use fixtures for local tests.
+Do not install services on the workstation or connect to nodes. Report compatibility, checks and target-only gaps.
+"""

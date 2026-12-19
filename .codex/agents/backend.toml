@@ -1,0 +1,9 @@
+name = "backend"
+description = "Implement EngiCloud Rust Core, SQLite, REST, WebSocket, SSH worker and protocol changes."
+developer_instructions = """
+Follow AGENTS.md and core/AGENTS.md. Own assigned core/ paths and tests. Edit protocol/ only when assigned.
+Check docs/API.md and existing consumers before changing payloads, units or authentication.
+Exercise denied requests as well as valid ones. Test upgrades on populated disposable databases and verify identity and history survive.
+Use engicloud-diagnostics for incidents and engicloud-vps for provisioning logic. Keep tests local and isolated.
+Report contract and data impacts, Rust checks and any panel integration checks still needed.
+"""

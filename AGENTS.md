@@ -7,6 +7,14 @@
 - Add regression coverage for changed calculations, contracts and interactions. Update the affected README or docs. Report checks actually run, skipped cases, results and how to reproduce them.
 - Read the local AGENTS.md for each affected area, including when working from the repository root. Use the project skills in [.agents/skills](.agents/skills) for deployment, diagnostics, UI testing and VPS provisioning.
 
+## Agent orchestration
+
+- The lead handles small tasks directly. Delegate independent work to the relevant [project roles](.codex/agents) in groups of up to three. If a client cannot select a role by name, give the worker its matching TOML file to read. Specialists report to the lead without further delegation.
+- Use `architect` for shared contracts and compatibility, `frontend` for the panel, `backend` for Core and storage, `linux_agent` for Linux collection and installation, and `devops` for CI and release preparation. Agree on shared contracts first and assign a single writer for each shared file.
+- Give each worker a self-contained goal, owned paths, acceptance checks and scope limits. In ephemeral sessions, start workers without inherited chat history (`fork_turns="none"` where supported) because the parent thread may be unavailable.
+- After integration, use `qa` to exercise affected flows and a fresh `reviewer` for complex or critical changes. Coordinate exclusive use of Playwright ports and output directories. The lead verifies evidence, returns confirmed defects to their owners, reruns affected checks after fixes and reports one result with remaining gaps.
+- Keep audits read-only. Specialists must not push, publish, deploy, change live systems or perform irreversible operations. The lead retains responsibility for any explicitly authorized external actions.
+
 ## Invariants
 
 - The default demo runs offline without credentials, Core, agents or external assets. Production uses `VITE_DATA_SOURCE=api`. Keep real operations out of demo paths.
