@@ -1,6 +1,10 @@
+import { reliability } from './reliability'
+import { charts } from './charts'
 import { setup } from './setup'
 export const ru = {
   ...setup,
+  ...charts,
+  ...reliability,
   'Create administrator account': 'Создание учётной записи',
   'Enter the one-time setup code from the Core host.':
     'Для первого входа нужен одноразовый код с сервера EngiCloud Core.',
@@ -95,6 +99,7 @@ export const ru = {
   All: 'Все',
   Country: 'Страна',
   Tags: 'Теги',
+  'Clear search': 'Очистить поиск',
   'Clear filters': 'Сбросить фильтры',
   'No servers yet': 'Серверов пока нет',
   'Add your first server to start monitoring.': 'Добавьте сервер для начала мониторинга.',

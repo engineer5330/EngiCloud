@@ -15,6 +15,13 @@ services:
       core: 0
     environment:
       ENGICLOUD_SSH_SOCKET: /ipc/ssh.sock
+      # Large migrations can spill index sorts to disk on a read-only root.
+      SQLITE_TMPDIR: /data
+      ENGICLOUD_BACKUP_HOURS: "${ENGICLOUD_BACKUP_HOURS:-24}"
+      ENGICLOUD_BACKUP_DAYS: "${ENGICLOUD_BACKUP_DAYS:-7}"
+      ENGICLOUD_BACKUP_LIMIT: "${ENGICLOUD_BACKUP_LIMIT:-7}"
+      ENGICLOUD_BACKUP_RESERVE_MB: "${ENGICLOUD_BACKUP_RESERVE_MB:-512}"
+      ENGICLOUD_BACKUP_MAX_MB: "${ENGICLOUD_BACKUP_MAX_MB:-10000}"
     volumes:
       - ./private:/data
       - ./runtime:/runtime:ro

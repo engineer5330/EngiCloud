@@ -1,17 +1,9 @@
+import { rangeSpan as windows } from '@/types'
 import { hardware } from './hardware'
 import type { Range, Sample, Server, Snapshot, Traffic } from '@/types'
-import { day } from './seed'
 
 const tick = 5000
 const block = 60 * tick
-const windows: Record<Range, number> = {
-  live: 600000,
-  '1h': 3600000,
-  '6h': 21600000,
-  '24h': day,
-  '7d': 7 * day,
-  '30d': 30 * day,
-}
 const profiles = [
   [25, 54, 38, 3.4],
   [43, 74, 61, 2.3],
@@ -118,7 +110,8 @@ export function snapshot(s: Server, now: number, month: Traffic): Snapshot {
     ...hardware(s, point),
     id: s.id,
     uptime: Math.max(0, time - s.boot),
-    previousCpu: sample(s, time - 60000).cpu,
+    previousCpu: sample(s, time - 5000).cpu,
+    cpuMinuteAgo: time - 60000 >= s.since ? sample(s, time - 60000).cpu : null,
     month,
   }
 }

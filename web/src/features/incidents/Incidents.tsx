@@ -1,27 +1,38 @@
 import { useState } from 'react'
 import { useNavigate, useSearch, Link } from '@tanstack/react-router'
 import { Check, ChevronRight } from 'lucide-react'
-import { useIncidents, useServers, useMetrics, client } from '@/hooks/data'
+import { useServers, useMetrics, client } from '@/hooks/data'
 import { usePreferences } from '@/stores/preferences'
 import { useT, type Key } from '@/locales'
 import { eventTypes, type Incident, type Server } from '@/types'
-import { dateTime, duration } from '@/utils/format'
+import { dateTime, duration, number, calendarBoundary } from '@/utils/format'
 import { Button } from '@/components/ui/button'
 import { Modal, Select, SearchBox, Empty, Tip, Skeleton } from '@/components/ui'
 import { Pairs } from '@/components/ui/DataTable'
 import { services } from '@/services/api'
 import { reportError } from '@/utils/actions'
-import { describe, events, eventStates, severities } from './events'
-import { availability } from './availability'
+import { describe, matchingTypes, events, eventStates, severities } from './events'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 
-function Availability({ list, servers, now }: { list: Incident[]; servers: Server[]; now: number }) {
-  const { percent, days } = availability(list, servers, now)
+function Availability({ host }: { host: string }) {
+  const [period, set] = useState(30)
+  const { data } = useQuery({
+    queryKey: ['events', 'availability', host, period],
+    queryFn: () => services.incidents.availability(host, period),
+  })
+  const { percent, days } = data ?? { percent: null, days: [] }
   const t = useT(),
     prefs = usePreferences((s) => s.settings)
   return (
     <div className="panel padded stack availability">
       <div className="title-row">
         <h2>{t('Availability history')}</h2>
+        <Select
+          aria-label={t('Monitoring interval')}
+          value={period}
+          onChange={(e) => set(Number(e.target.value))}
+          options={[1, 7, 30].map<[string, string]>((n) => [String(n), n + ' ' + t('d')])}
+        />
         <span className="mono">{percent === null ? '—' : percent.toFixed(3) + '%'}</span>
       </div>
       <div className="timeline">
@@ -51,7 +62,7 @@ function Availability({ list, servers, now }: { list: Incident[]; servers: Serve
         ))}
       </div>
       <div className="flex justify-between text-xs muted">
-        <span>{t('30 days ago')}</span>
+        <span>{days[0] ? dateTime(days[0].start, prefs, 'date') : '—'}</span>
         <span>{t('Today')}</span>
       </div>
     </div>
@@ -99,6 +110,10 @@ function Details({
                 {server.name}
               </Link>,
             ],
+            [
+              'Peak value',
+              event.peak == null ? '—' : number(event.peak) + (event.type === 'oom' ? '' : '%'),
+            ],
             ['Status', <State event={event} />],
             ['Severity', t(severities[event.severity])],
             ['Started at', dateTime(event.started, prefs)],
@@ -106,6 +121,15 @@ function Details({
           ]}
         />
         <div className="actions">
+          <Button asChild>
+            <Link
+              to="/servers/$id"
+              params={{ id: server.id }}
+              search={{ at: event.started, metric: event.type, resource: event.resource }}
+            >
+              {t('View chart')}
+            </Link>
+          </Button>
           <Button onClick={close}>{t('Close')}</Button>
           {event.status === 'active' && (
             <Button variant="default" onClick={acknowledge}>
@@ -120,8 +144,7 @@ function Details({
 }
 const headers: Key[] = ['Severity', 'Server', 'Description', 'Started at', 'Duration', 'Status']
 export default function Incidents() {
-  const { data: list } = useIncidents(),
-    { data: servers } = useServers()
+  const { data: servers } = useServers()
   const now = useMetrics().dataUpdatedAt || Date.now()
   const { incident } = useSearch({ from: '/layout/incidents' }),
     nav = useNavigate()
@@ -132,21 +155,43 @@ export default function Incidents() {
     [status, state] = useState(''),
     [severity, rank] = useState(''),
     [type, kind] = useState('')
-  if (!list || !servers) return <Skeleton />
+  const [start, setStart] = useState(''),
+    [end, setEnd] = useState('')
+  const [page, setPage] = useState(1)
+  const limit = 25
+  const search = q.trim().toLowerCase()
+  const filters = {
+    page,
+    limit,
+    server: host,
+    status,
+    severity,
+    type,
+    q: search,
+    types: search ? matchingTypes(search, t) : '',
+    from: calendarBoundary(start, prefs.timezone),
+    until: calendarBoundary(end, prefs.timezone, true),
+  }
+  const result = useQuery({
+    queryKey: ['events', 'page', filters],
+    queryFn: () => services.incidents.page(filters),
+    placeholderData: keepPreviousData,
+  })
+  const detail = useQuery({
+    queryKey: ['events', 'id', incident],
+    queryFn: () => services.incidents.page({ id: incident, page: 1, limit: 1 }),
+    enabled: !!incident && /^\d+$/.test(incident),
+  })
+  if (!servers) return <Skeleton />
+  const filtered = result.data?.items ?? []
+  const pages = Math.ceil((result.data?.total ?? 0) / limit)
   const names = new Map(servers.map((s) => [s.id, s]))
-  const selected = list.find((e) => e.id === incident)
+  const selected = detail.data?.items[0] ?? filtered.find((e) => e.id === incident)
   const selectedServer = selected && names.get(selected.serverId)
-  const filtered = list.filter(
-    (e) =>
-      (!host || host === e.serverId) &&
-      (!status || status === e.status) &&
-      (!type || type === e.type) &&
-      (!severity || severity === e.severity) &&
-      [names.get(e.serverId)?.name, t(events[e.type]), describe(e, t)]
-        .join(' ')
-        .toLowerCase()
-        .includes(q.trim().toLowerCase()),
-  )
+  function change(set: (v: string) => void, v: string) {
+    setPage(1)
+    set(v)
+  }
   const show = (incident?: string) => nav({ to: '/incidents', search: { incident }, resetScroll: false })
   const options = (label: Key, labels: Record<string, Key>): [string, string][] => [
     ['', t(label)],
@@ -159,33 +204,61 @@ export default function Incidents() {
         <Select
           aria-label={t('Server')}
           value={host}
-          onChange={(e) => choose(e.target.value)}
+          onChange={(e) => change(choose, e.target.value)}
           options={[['', t('All servers')], ...servers.map<[string, string]>((s) => [s.id, s.name])]}
         />
       </div>
-      <Availability list={list} servers={servers.filter((s) => !host || s.id === host)} now={now} />
+      <Availability host={host} />
       <div className="event-tools">
-        <SearchBox value={q} onChange={query} placeholder={t('Search incidents…')} />
+        <SearchBox value={q} onChange={(v) => change(query, v)} placeholder={t('Search incidents…')} />
         <Select
           aria-label={t('Severity')}
           options={options('Severity', severities)}
           value={severity}
-          onChange={(e) => rank(e.target.value)}
+          onChange={(e) => change(rank, e.target.value)}
         />
         <Select
           aria-label={t('Status')}
           options={options('Status', eventStates)}
           value={status}
-          onChange={(e) => state(e.target.value)}
+          onChange={(e) => change(state, e.target.value)}
         />
         <Select
           aria-label={t('Type')}
           options={[['', t('Type')], ...eventTypes.map<[string, string]>((k) => [k, t(events[k])])]}
           value={type}
-          onChange={(e) => kind(e.target.value)}
+          onChange={(e) => change(kind, e.target.value)}
         />
       </div>
-      {!filtered.length ? (
+      <div className="event-dates">
+        <label>
+          {t('Start date')}
+          <input
+            type="date"
+            value={start}
+            max={end}
+            onChange={(e) => {
+              change(setStart, e.target.value)
+              if (end && e.target.value > end) setEnd('')
+            }}
+          />
+        </label>
+        <label>
+          {t('End date')}
+          <input
+            type="date"
+            value={end}
+            min={start}
+            onChange={(e) => {
+              change(setEnd, e.target.value)
+              if (e.target.value && e.target.value < start) setStart('')
+            }}
+          />
+        </label>
+      </div>
+      {result.isPending ? (
+        <Skeleton />
+      ) : !filtered.length ? (
         <Empty title={t('No incidents')}>
           <Button
             onClick={() => {
@@ -194,6 +267,9 @@ export default function Incidents() {
               state('')
               rank('')
               kind('')
+              setPage(1)
+              setStart('')
+              setEnd('')
             }}
           >
             {t('Clear filters')}
@@ -236,6 +312,19 @@ export default function Incidents() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {(pages > 1 || page > 1) && (
+        <div className="row wrap">
+          <Button disabled={page <= 1} onClick={() => setPage(page - 1)}>
+            {t('Previous page')}
+          </Button>
+          <span className="mono">
+            {page} / {Math.max(pages, 1)}
+          </span>
+          <Button disabled={page >= pages} onClick={() => setPage(page + 1)}>
+            {t('Next page')}
+          </Button>
         </div>
       )}
       {selected && selectedServer && (

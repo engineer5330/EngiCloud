@@ -192,7 +192,7 @@ export function SearchBox({
         onChange={(e) => onChange(e.target.value)}
       />
       {value && (
-        <button aria-label={t('Clear filters')} onClick={() => onChange('')}>
+        <button aria-label={t('Clear search')} onClick={() => onChange('')}>
           <X />
         </button>
       )}

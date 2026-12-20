@@ -18,6 +18,9 @@ chrono = "0.4"
 chrono-tz = "0.10"
 russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm", "key-rsa"] }
 zeroize = { version = "1", features = ["serde"] }
+rusqlite = { version = "0.32.1", features = ["backup"] }
+nix = { version = "0.30", features = ["fs"] }
+futures-util = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

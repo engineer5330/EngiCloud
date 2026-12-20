@@ -45,3 +45,36 @@ CREATE INDEX IF NOT EXISTS setup_recent ON setup_jobs(started);
 -- A new agent enrolls with the job ID before the worker returns its server ID.
 CREATE VIEW IF NOT EXISTS setup_maintenance AS
     SELECT COALESCE(server,id) AS server FROM setup_jobs WHERE active=1;
+
+-- Additive migration: keep legacy samples and traffic buckets readable.
+CREATE INDEX IF NOT EXISTS sample_expiry ON samples(time);
+CREATE INDEX IF NOT EXISTS traffic_expiry ON traffic(time);
+CREATE TABLE IF NOT EXISTS measurements (
+    server TEXT NOT NULL, time INTEGER NOT NULL, extra TEXT NOT NULL,
+    PRIMARY KEY(server,time),
+    FOREIGN KEY(server,time) REFERENCES samples(server,time) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS counters (
+    server TEXT REFERENCES servers(id) ON DELETE CASCADE, time INTEGER NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(server,time)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS counter_expiry ON counters(time);
+CREATE TABLE IF NOT EXISTS rollups (
+    server TEXT REFERENCES servers(id) ON DELETE CASCADE, time INTEGER NOT NULL,
+    summary TEXT NOT NULL, details BLOB NOT NULL,
+    PRIMARY KEY(server,time)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS agent_activity (
+    server TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+    reports INTEGER NOT NULL DEFAULT 0, last_batch INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pending_rollups (
+    server TEXT REFERENCES servers(id) ON DELETE CASCADE, time INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY(server,time)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS rollup_order ON pending_rollups(time);
+CREATE TRIGGER IF NOT EXISTS queue_rollup AFTER INSERT ON samples BEGIN
+    INSERT INTO pending_rollups VALUES(NEW.server,NEW.time/2700000*2700000,1)
+    ON CONFLICT(server,time) DO UPDATE SET revision=revision+1;
+END;

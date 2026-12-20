@@ -35,11 +35,13 @@ pub use model::valid_templates;
 pub use worker::serve;
 
 struct KeyCheck {
+    checked_at: i64,
     target: Target,
     fingerprint: String,
     previous: Option<String>,
 }
 struct Review {
+    checked_at: i64,
     plan: Plan,
     inspection: Inspection,
     pipe: Pipe,
@@ -168,6 +170,7 @@ async fn key(
         *next = now() + 3000;
     }
     let address = target.addr().to_string();
+    let checked_at = now();
     let previous = pin(&app, &address).await?;
     let mut pipe = app.provision.pipe().await?;
     let fingerprint: String = pipe.request(Hello::Probe(target.clone()), 25).await?;
@@ -181,6 +184,7 @@ async fn key(
                 session,
                 expires,
                 stage: Stage::Key(KeyCheck {
+                    checked_at,
                     target,
                     fingerprint,
                     previous,
@@ -223,6 +227,7 @@ async fn preview(
     let revision = app.provision.revision();
     let session = session(&h)?;
     let Stage::Key(KeyCheck {
+        checked_at,
         target,
         fingerprint,
         previous,
@@ -343,6 +348,7 @@ async fn preview(
     plan.choices = choices;
     if plan.choices.iter().any(|choice| choice.issues.is_empty()) {
         let review = Review {
+            checked_at,
             plan: plan.clone(),
             inspection,
             pipe,

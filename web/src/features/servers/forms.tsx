@@ -1,3 +1,4 @@
+import { ThresholdFields } from '@/features/settings/Thresholds'
 import { clean, useNameCheck } from './info'
 import { useState, useEffect, useRef, type FormEvent } from 'react'
 import { Check, Copy, LoaderCircle, Trash2 } from 'lucide-react'
@@ -327,6 +328,7 @@ function DemoAddServer({ initial }: { initial: ServerInfo }) {
 }
 export function QuotaFields({ quota, onChange }: { quota: Quota; onChange: (q: Quota) => void }) {
   const t = useT()
+  const [levels, setLevels] = useState((quota.levels ?? [80, 90, 95, 100]).join(', '))
   return (
     <div className="form-grid">
       <Field label={t('Monthly limit (GB)')}>
@@ -355,6 +357,27 @@ export function QuotaFields({ quota, onChange }: { quota: Quota; onChange: (q: Q
             ['rx', t('Download')],
             ['tx', t('Upload')],
           ]}
+        />
+      </Field>
+      <Field label={t('Alert levels (%)')} wide>
+        <input
+          required
+          value={levels}
+          maxLength={90}
+          onChange={(e) => {
+            const text = e.currentTarget.value
+            const values = text.split(',').map(Number)
+            const ok =
+              values.length <= 16 &&
+              values.every(
+                (n, i) => Number.isInteger(n) && n >= 1 && n <= 100 && (!i || n > values[i - 1]),
+              )
+            e.currentTarget.setCustomValidity(
+              ok ? '' : t('Enter increasing percentages from 1 to 100, separated by commas.'),
+            )
+            setLevels(text)
+            if (ok) onChange({ ...quota, levels: values })
+          }}
         />
       </Field>
     </div>
@@ -405,6 +428,14 @@ export function ServerForm({ server, modal = false }: { server: Server; modal?: 
           onChange={(maintenance) => patch({ maintenance })}
         />
       </div>
+      <details>
+        <summary>{t('Override global thresholds')}</summary>
+        <ThresholdFields
+          local
+          rules={data.thresholds}
+          onChange={(thresholds) => patch({ thresholds })}
+        />
+      </details>
       <div className="actions">
         {modal && <Button onClick={closeDialog}>{t('Cancel')}</Button>}
         <Submit busy={saving}>{t('Save changes')}</Submit>

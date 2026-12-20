@@ -2,7 +2,6 @@ use super::*;
 use chrono::{Datelike, Days, Months, NaiveDate, TimeZone};
 use chrono_tz::Tz;
 use serde::Serialize;
-use std::collections::BTreeMap;
 
 pub async fn record(
     db: &mut SqliteConnection,
@@ -10,37 +9,29 @@ pub async fn record(
     at: i64,
     r: &Report,
     prev: Option<&Report>,
-) -> Result<()> {
-    sqlx::query("INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(id)
-        .bind(at)
-        .bind(r.cpu)
-        .bind(r.memory)
-        .bind(r.disk)
-        .bind(r.rx)
-        .bind(r.tx)
-        .bind(r.read)
-        .bind(r.write)
-        .bind(r.load)
-        .bind(r.swap)
-        .execute(&mut *db)
-        .await?;
-    // Bill deltas, never counters from before enrollment or across a reboot.
-    if let Some(old) = prev.filter(|p| p.uptime <= r.uptime) {
-        let rx = r.rx_bytes.saturating_sub(old.rx_bytes) as f64 / 1e6;
-        let tx = r.tx_bytes.saturating_sub(old.tx_bytes) as f64 / 1e6;
-        sqlx::query(
-            "INSERT INTO traffic VALUES(?,?,?,?) ON CONFLICT(server,time)
-            DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx",
-        )
-        .bind(id)
-        .bind(at / 900_000 * 900_000)
-        .bind(rx)
-        .bind(tx)
-        .execute(db)
-        .await?;
+) -> Result<bool> {
+    let inserted = sqlx::query(
+        "INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(server,time) DO NOTHING",
+    )
+    .bind(id)
+    .bind(at)
+    .bind(r.cpu)
+    .bind(r.memory)
+    .bind(r.disk)
+    .bind(r.rx)
+    .bind(r.tx)
+    .bind(r.read)
+    .bind(r.write)
+    .bind(r.load)
+    .bind(r.swap)
+    .execute(&mut *db)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Ok(false);
     }
-    Ok(())
+    counters::store(db, id, at, r, prev).await?;
+    history::append(db, id, at, r).await?;
+    Ok(true)
 }
 pub async fn settings(db: &mut SqliteConnection) -> Result<Value> {
     let s: Option<String> = sqlx::query_scalar("SELECT settings FROM owner")
@@ -50,13 +41,20 @@ pub async fn settings(db: &mut SqliteConnection) -> Result<Value> {
 }
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Quota {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<Vec<u32>>,
     pub gb: i64,
     pub day: u32,
     pub direction: String,
 }
 impl Quota {
     pub fn validate(&self) -> Result<()> {
-        if !(1..=28).contains(&self.day)
+        if self.levels.as_ref().is_some_and(|l| {
+            l.is_empty()
+                || l.len() > 16
+                || l.iter().any(|v| !(1..=100).contains(v))
+                || l.windows(2).any(|p| p[0] >= p[1])
+        }) || !(1..=28).contains(&self.day)
             || !(1..=100_000_000).contains(&self.gb)
             || !matches!(self.direction.as_str(), "rx" | "tx" | "total")
         {
@@ -115,9 +113,9 @@ async fn sum(db: &mut SqliteConnection, id: &str, start: i64, end: i64) -> Resul
     .await?;
     Ok(json!({"rx":rx,"tx":tx}))
 }
-pub async fn month(db: &mut SqliteConnection, id: &str, prefs: &Value, at: i64) -> Result<Value> {
+pub fn month_start(prefs: &Value, at: i64) -> i64 {
     let c = Calendar::new(prefs, at, 1);
-    sum(db, id, c.midnight(c.first), at + 1).await
+    c.midnight(c.first)
 }
 pub async fn usage(
     db: &mut SqliteConnection,
@@ -125,17 +123,18 @@ pub async fn usage(
     prefs: &Value,
     q: &Quota,
     at: i64,
-) -> Result<f64> {
+) -> Result<(i64, f64)> {
     let c = Calendar::new(prefs, at, q.day);
-    let v = sum(db, id, c.midnight(c.start), at + 1).await?;
+    let start = c.midnight(c.start);
+    let v = sum(db, id, start, at + 1).await?;
     let amount = match q.direction.as_str() {
         "rx" | "tx" => v[&q.direction].as_f64().unwrap_or_default(),
         _ => v["rx"].as_f64().unwrap_or_default() + v["tx"].as_f64().unwrap_or_default(),
     };
-    Ok(amount / 10. / q.gb as f64)
+    Ok((start, amount / 10. / q.gb as f64))
 }
 pub async fn traffic(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    let mut db = app.db.acquire().await?;
+    let mut db = app.db.begin().await?;
     let cfg: String = sqlx::query_scalar("SELECT config FROM servers WHERE id=?")
         .bind(&id)
         .fetch_one(&mut *db)
@@ -162,49 +161,21 @@ pub async fn traffic(State(app): State<App>, Path(id): Path<String>) -> Result<J
     ] {
         out[key] = sum(&mut db, &id, from, until).await?;
     }
-    Ok(Json(out))
-}
-#[derive(Deserialize)]
-pub struct Range {
-    range: String,
-    id: Option<String>,
-}
-pub async fn history(State(app): State<App>, Query(q): Query<Range>) -> Result<Json<Vec<Value>>> {
-    let (span, step): (i64, i64) = match q.range.as_str() {
-        "live" => (600_000, 5_000),
-        "1h" => (3_600_000, 15_000),
-        "6h" => (21_600_000, 90_000),
-        "24h" => (DAY, 360_000),
-        "7d" => (7 * DAY, 2_700_000),
-        "30d" => (30 * DAY, 10_800_000),
-        _ => return Err(BAD),
-    };
-    let sql = format!(
-        "SELECT server, (time/?1)*?1 AS bucket, AVG(cpu), AVG(memory), AVG(disk), AVG(rx), AVG(tx),
-        AVG(read), AVG(write), AVG(load), AVG(swap) FROM samples WHERE time>=?2 {}
-        GROUP BY server,bucket ORDER BY server,bucket",
-        if q.id.is_some() { "AND server=?3" } else { "" }
-    );
-    let mut query = sqlx::query(&sql).bind(step).bind(now() - span);
-    if let Some(id) = q.id {
-        query = query.bind(id)
+    let mut starts = Vec::with_capacity(30);
+    for i in (0..30).rev() {
+        starts.push(c.midnight(c.today - Days::new(i)));
     }
-    let mut all = BTreeMap::<String, Vec<Value>>::new();
-    for row in query.fetch_all(&app.db).await? {
-        let mut point = json!({"time":row.get::<i64,_>("bucket")});
-        for (index, key) in [
-            "cpu", "memory", "disk", "rx", "tx", "read", "write", "load", "swap",
-        ]
-        .iter()
-        .enumerate()
-        {
-            point[key] = json!(row.get::<f64, _>(index + 2))
-        }
-        all.entry(row.get("server")).or_default().push(point);
-    }
-    Ok(Json(
-        all.into_iter()
-            .map(|(id, points)| json!({"id":id,"points":points}))
+    let totals:Vec<(i64,f64,f64)>=sqlx::query_as(
+        "WITH days AS (SELECT value AS first, LEAD(value,1,?1) OVER (ORDER BY key) AS last FROM json_each(?2))
+        SELECT first,TOTAL(rx),TOTAL(tx) FROM days
+        LEFT JOIN traffic ON server=?3 AND time>=first AND time<last GROUP BY first ORDER BY first")
+        .bind(at+1).bind(serde_json::to_string(&starts)?).bind(&id).fetch_all(&mut *db).await?;
+    db.commit().await?;
+    out["daily"] = Value::Array(
+        totals
+            .into_iter()
+            .map(|(time, rx, tx)| json!({"time":time,"rx":rx,"tx":tx}))
             .collect(),
-    ))
+    );
+    Ok(Json(out))
 }

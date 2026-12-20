@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-for (const width of [1440, 1280, 390, 360, 768, 1920]) {
+for (const width of [1440, 1280, 390, 360, 768, 1024, 1920]) {
   test('Overview at ' + width, async ({ page }, info) => {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))

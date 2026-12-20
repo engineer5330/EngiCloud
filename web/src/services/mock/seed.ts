@@ -4,6 +4,13 @@ import type { EventType, Incident, Server, Settings, Status } from '@/types'
 export const day = 86400000
 export const defaults: Settings = {
   ...common,
+  thresholds: {
+    cpu: { warning: 90, critical: 95, recovery: 85, duration: 0, closeDelay: 0 },
+    memory: { warning: 85, critical: 95, recovery: 80, duration: 0, closeDelay: 0 },
+    disk: { warning: 90, critical: 95, recovery: 85, duration: 0, closeDelay: 0 },
+    inodes: { warning: 90, critical: 95, recovery: 85, duration: 0, closeDelay: 0 },
+    pressure: { warning: 20, critical: 50, recovery: 10, duration: 0, closeDelay: 0 },
+  },
   locale: 'en',
   user: 'Alex Morgan',
   email: 'alex@example.com',
@@ -90,6 +97,7 @@ export function seedEvents(now: number): Incident[] {
     started: now - minutes * 60000,
     ended: duration === undefined ? undefined : now - (minutes - duration) * 60000,
     value,
+    peak: value,
     severity:
       type === 'offline' ? 'critical' : type === 'online' || type === 'reboot' ? 'info' : 'warning',
     status: duration === undefined ? 'active' : 'resolved',

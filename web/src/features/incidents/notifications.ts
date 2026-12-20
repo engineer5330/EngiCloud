@@ -16,6 +16,6 @@ export function shouldNotify(
   if (now - event.started < settings.delay * 1000) return false
   const { type, value } = event
   if (value !== undefined && (type === 'cpu' || type === 'disk' || type === 'memory'))
-    return value >= settings[type]
+    return value >= (event.threshold ?? server.thresholds?.[type]?.warning ?? settings[type])
   return true
 }

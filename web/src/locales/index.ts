@@ -13,7 +13,9 @@ export const useT = () => {
 }
 export const statusNames: Record<Status, Key> = {
   online: 'Online',
-  offline: 'Offline',
+  offline: 'No agent reports',
+  unknown: 'Insufficient data',
+  critical: 'Critical',
   warning: 'Warning',
   maintenance: 'Maintenance',
 }

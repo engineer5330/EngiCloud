@@ -507,3 +507,47 @@
 .firewall-entries li[data-conflict] {
   background: color-mix(in srgb, var(--danger) 6%, var(--surface));
 }
+.setup-steps .step-name {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.step-name .tag {
+  display: inline-block;
+  margin-inline-start: 6px;
+}
+.step-duration {
+  color: var(--secondary);
+  font-size: 12px;
+  text-align: right;
+}
+.setup-failure {
+  font-size: 13px;
+  display: grid;
+  gap: 5px;
+  border-inline-start: 2px solid var(--warning);
+  padding-inline-start: 12px;
+}
+.setup-failure p:not(.warning) {
+  color: var(--secondary);
+}
+.setup-tip.setup-recovery {
+  border: 1px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+  color: var(--text);
+  line-height: 1.5;
+  font-size: 13px;
+}
+.setup-recovery h3 {
+  margin-bottom: 6px;
+}
+.setup-tip.setup-recovery > svg,
+.setup-recovery h3 {
+  color: var(--danger);
+}
+.setup-tip.setup-reboot {
+  border-inline-start: 3px solid var(--warning);
+  color: var(--text);
+}
+.setup-tip.setup-reboot > svg {
+  color: var(--warning);
+}

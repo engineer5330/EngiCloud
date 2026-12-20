@@ -1,4 +1,35 @@
 export const setup = {
+  ms: 'мс',
+  'Test unconfirmed recovery': 'Проверить сбой восстановления',
+  'Failed step': 'Ошибка на этапе',
+  'Automatic access recovery is unconfirmed': 'Автоматическое восстановление доступа не подтверждено',
+  'Check SSH, UFW and the rollback service log there. Keep the recovery snapshot until you have verified access.':
+    'Проверьте в консоли SSH, UFW и журнал службы отката. Сохраните снимок восстановления до проверки доступа.',
+  'A reboot is required. Schedule it after verifying access. EngiCloud will not restart the server.':
+    'Требуется перезагрузка. Запланируйте её после проверки доступа. EngiCloud не перезагрузит сервер автоматически.',
+  'Core checks several valid agent reports before completing setup.':
+    'Для завершения настройки Core должен получить несколько корректных отчётов агента.',
+  'First confirm access through the provider console. Verify the host fingerprint, sign in and review a new plan.':
+    'Сначала проверьте доступ через консоль провайдера. Сверьте отпечаток SSH, выполните вход и проверьте новый план.',
+  'Verify the host fingerprint and sign in again. Core will inspect the server before you approve a new plan.':
+    'Сверьте отпечаток SSH и войдите повторно. Core проверит сервер перед подтверждением нового плана.',
+  'Compare the host fingerprint in the provider console, confirm SSH and sudo access, then request a new plan.':
+    'Сверьте отпечаток в консоли провайдера. Проверьте доступ по SSH и права sudo, затем запросите новый план.',
+  'Check disk space, Ubuntu mirrors and the APT log. Wait for pending package operations to finish. Leave lock files in place.':
+    'Проверьте место на диске, зеркала Ubuntu и журнал APT. Дождитесь окончания установки пакетов. Сохраните файлы блокировок.',
+  'Check the Docker repository, the Docker service log and the Compose plugin. Keep existing containers and data.':
+    'Проверьте репозиторий Docker, журнал службы Docker и плагин Compose. Сохраните существующие контейнеры и данные.',
+  'Check UFW rules for both IPv4 and IPv6, the SSH port and any Docker forwarding rules.':
+    'Проверьте правила UFW для IPv4 и IPv6, порт SSH и правила пересылки Docker.',
+  'Validate the OpenSSH configuration in the provider console and verify key access for a separate administrator.':
+    'Проверьте конфигурацию OpenSSH в консоли провайдера и вход по ключу для отдельной учётной записи администратора.',
+  'Check a second SSH login, the host fingerprint and sudo privileges before closing the original session.':
+    'До закрытия исходной сессии проверьте вход по SSH во второй сессии, отпечаток хоста и права sudo.',
+  'Check the engicloud-agent service and outbound HTTPS. Keep any existing server record and its key.':
+    'Проверьте службу engicloud-agent и исходящие соединения HTTPS. Сохраните существующую карточку сервера и ключ агента.',
+  'Check the final configuration and recent reports from this agent in Core. Keep the server record and its history.':
+    'Сверьте итоговую конфигурацию и последние отчёты агента в Core. Сохраните карточку сервера и историю.',
+
   'Saved rules may block this SSH connection when UFW starts. Merging is unavailable.':
     'После включения UFW сохранённые правила могут заблокировать текущий вход по SSH. Объединение недоступно.',
   'Conflicts with the profile': 'Конфликт с профилем',

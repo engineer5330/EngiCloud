@@ -1,4 +1,14 @@
-import type { Series, Server, Settings, Snapshot, TrafficReport, Incident } from '@/types'
+import { connectionStatus } from './connection'
+import type {
+  Series,
+  Server,
+  Settings,
+  Snapshot,
+  TrafficReport,
+  Incident,
+  Availability,
+  Diagnostics,
+} from '@/types'
 import type { Enrollment, Services } from './contracts'
 import type { HostCheck, SetupPlan, SetupJob } from './setup'
 import { defaults } from '../defaults'
@@ -18,6 +28,8 @@ export function createApi(api: string): Services {
   let setup = false
   let available = true
   let reading: Promise<State> | undefined
+  let successful = Date.now()
+  let failed = false
 
   function clear() {
     sessionStorage.removeItem(storageKey)
@@ -28,6 +40,7 @@ export function createApi(api: string): Services {
     const sent = key
     const response = await fetch(api + path, {
       method,
+      signal: method === 'GET' ? AbortSignal.timeout(20000) : undefined,
       credentials: 'omit',
       cache: 'no-store',
       redirect: 'error',
@@ -57,9 +70,21 @@ export function createApi(api: string): Services {
     return response.status === 204 ? (undefined as T) : response.json()
   }
   function state() {
-    return (reading ??= request<State>('/state').finally(() => {
-      reading = undefined
-    }))
+    return (reading ??= request<State>('/state')
+      .then(
+        (data) => {
+          successful = Date.now()
+          failed = false
+          return data
+        },
+        (error) => {
+          failed = true
+          throw error
+        },
+      )
+      .finally(() => {
+        reading = undefined
+      }))
   }
   return {
     setup: {
@@ -106,55 +131,111 @@ export function createApi(api: string): Services {
       async current() {
         return (await state()).metrics
       },
-      history(range, id) {
+      diagnostics: () => request<Diagnostics>('/diagnostics'),
+      history(range, id, end, resource) {
         const params = new URLSearchParams({ range })
         if (id) params.set('id', id)
+        if (end) params.set('end', String(end))
+        if (id && resource) params.set('resource', resource)
         return request<Series[]>('/history?' + params)
       },
       traffic(id) {
         return request<TrafficReport>('/traffic/' + encodeURIComponent(id))
       },
-      subscribe(interval, onUpdate) {
+      subscribe(interval, onUpdate, onStatus) {
         const url = new URL(api + '/live', location.href)
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
         let socket: WebSocket | undefined
-        let last = 0
-        let retryAt = 0
+        let last = 0,
+          retryAt = 0,
+          attempt = 0,
+          heartbeat = 0,
+          ready = false
+        function status() {
+          onStatus?.(
+            connectionStatus(navigator.onLine, ready, Date.now() - successful, interval, failed),
+          )
+        }
         function refresh() {
           if (key && !document.hidden) {
             last = Date.now()
             onUpdate()
           }
         }
-        function connect() {
-          if (socket || !key || document.hidden || Date.now() < retryAt) return
-          const ws = new WebSocket(url)
-          socket = ws
-          ws.onopen = () => ws.send(key)
-          ws.onmessage = () => {
-            if (Date.now() - last >= interval * 1000 - 150) refresh()
-          }
-          ws.onclose = () => {
+        function disconnect() {
+          if (socket) {
+            socket.onmessage = socket.onopen = socket.onclose = socket.onerror = null
+            socket.close()
             socket = undefined
-            retryAt = Date.now() + 15000
+          }
+          ready = false
+        }
+        function retry() {
+          disconnect()
+          retryAt = Date.now() + Math.min(30000, 1000 * 2 ** Math.min(5, attempt++))
+          status()
+        }
+        function connect() {
+          if (socket || !key || document.hidden || !navigator.onLine || Date.now() < retryAt) return
+          try {
+            const ws = new WebSocket(url)
+            socket = ws
+            heartbeat = Date.now()
+            ws.onopen = () => ws.send(key)
+            ws.onmessage = () => {
+              const first = !ready
+              heartbeat = Date.now()
+              ready = true
+              attempt = 0
+              if (first || heartbeat - last >= interval * 1000 - 150) refresh()
+              status()
+            }
+            ws.onclose = ws.onerror = retry
+          } catch {
+            retry()
           }
         }
-        const timer = window.setInterval(() => {
+        function tick() {
+          if (document.hidden) return
+          if (socket && Date.now() - heartbeat > (ready ? 40000 : 12000)) retry()
           connect()
           if (Date.now() - last >= interval * 1000 + 1000) refresh()
-        }, 1000)
-        document.addEventListener('visibilitychange', refresh)
+          status()
+        }
+        function resume() {
+          if (!navigator.onLine) disconnect()
+          retryAt = 0
+          last = 0
+          tick()
+        }
+        const timer = window.setInterval(tick, 1000)
+        window.addEventListener('online', resume)
+        window.addEventListener('offline', resume)
+        document.addEventListener('visibilitychange', resume)
+        // A StrictMode mount may be discarded before its first frame.
+        const start = window.setTimeout(connect, 0)
+        status()
         return () => {
+          clearTimeout(start)
           clearInterval(timer)
-          document.removeEventListener('visibilitychange', refresh)
-          if (socket) {
-            socket.onmessage = null
-            socket.close()
-          }
+          window.removeEventListener('online', resume)
+          window.removeEventListener('offline', resume)
+          document.removeEventListener('visibilitychange', resume)
+          disconnect()
         }
       },
     },
     incidents: {
+      availability: (id, days = 30) =>
+        request<Availability>(
+          '/availability?' + new URLSearchParams({ days: String(days), ...(id ? { id } : {}) }),
+        ),
+      page(filters) {
+        const params = new URLSearchParams()
+        for (const [key, value] of Object.entries(filters))
+          if (value !== undefined && value !== '') params.set(key, String(value))
+        return request<{ items: Incident[]; total: number }>('/incidents?' + params)
+      },
       list: () => request<Incident[]>('/events'),
       acknowledge: (id) => request('/events/' + encodeURIComponent(id), 'PUT'),
     },

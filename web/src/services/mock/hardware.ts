@@ -1,3 +1,4 @@
+import { panelVersion } from '../version'
 import type { Server, Sample } from '@/types'
 
 export function hardware(s: Server, sample: Sample) {
@@ -30,7 +31,7 @@ export function hardware(s: Server, sample: Sample) {
       kernel: s.os.startsWith('Debian') ? '6.1.0-29' : '6.8.0-51',
       virtualization: 'KVM',
       swap: Math.min(8, s.ram / 4),
-      agent: '0.1.0-demo',
+      agent: (s.seed === 5 ? '0.2.0' : panelVersion) + '-demo',
       zone: 'UTC',
     },
     interfaces: [

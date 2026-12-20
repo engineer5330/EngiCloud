@@ -73,3 +73,20 @@ export function dateTime(
     day: prefs.dateFormat === 'dmy' ? d + '.' + m : m + '/' + d,
   }[format]
 }
+
+// Find the first instant of a calendar day in the panel time zone, including
+// days with a midnight offset change. The upper bound is exclusive.
+export function calendarBoundary(date: string, timezone: string, next = false) {
+  if (!date) return undefined
+  const target = Date.parse(date + 'T00:00:00Z') + (next ? 86400000 : 0)
+  if (!Number.isFinite(target)) return undefined
+  const day = new Date(target).toISOString().slice(0, 10)
+  let left = target - 86400000,
+    right = target + 86400000
+  while (left < right) {
+    const mid = Math.floor((left + right) / 2)
+    if (dateTime(mid, { timezone, dateFormat: 'iso' }, 'date') < day) left = mid + 1
+    else right = mid
+  }
+  return left
+}

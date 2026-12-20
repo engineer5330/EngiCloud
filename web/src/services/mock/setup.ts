@@ -39,42 +39,48 @@ export function setupSimulation(
         ? [{ ip: '203.0.113.112', release: '24.04', existingUfw: true }]
         : []),
       { ip: '203.0.113.111', release: '24.04', rollback: true },
+      { ip: '203.0.113.113', release: '24.04', unconfirmed: true },
     ]
   }
   const fingerprint = 'SHA256:DEMO-K8dlVIr6vRCxVqIfL6u4GTl61y9sqq24Bx03X'
   function progress(job: SetupJob): SetupJob {
     if (!running(job)) return job
     const { profile, facts, steps, target, info } = job.plan
-    const index = Math.max(0, Math.floor((Date.now() - job.started) / 600))
-    const restore = target.ip === '203.0.113.111' && profile.firewall
+    const stepMs = 600
+    const index = Math.max(0, Math.floor((Date.now() - job.started) / stepMs))
+    const unconfirmed = target.ip === '203.0.113.113'
     const failedAt = steps.indexOf('verify')
+    const restore = (target.ip === '203.0.113.111' || unconfirmed) && failedAt >= 0
+    const completed = steps.slice(0, restore ? Math.min(index, failedAt) : index)
+    const durations: SetupJob['durations'] = Object.fromEntries(completed.map((step) => [step, stepMs]))
+    const rebootRequired = facts.reboot || completed.includes('updates')
+    const progress = { ...job, completed, durations, rebootRequired, updated: Date.now() }
     if (restore && index >= failedAt) {
       const restoring = index < failedAt + 3
+      const deadline = job.started + (failedAt + 3) * stepMs
+      if (!restoring) durations.verify = stepMs
       return {
-        ...job,
+        ...progress,
         status: restoring ? 'restoring' : 'failed',
-        completed: steps.slice(0, failedAt),
         current: 'verify',
-        problem: restoring ? 'access' : 'restored',
+        problem: restoring ? 'access' : unconfirmed ? 'unknown' : 'restored',
         cause: 'access',
-        updated: Date.now(),
-        restoreBy: restoring ? job.started + (failedAt + 3) * 600 : null,
+        updated: Math.min(Date.now(), deadline),
+        restoreBy: restoring ? deadline : null,
       }
     }
-    if (index < steps.length - 1)
-      return { ...job, completed: steps.slice(0, index), current: steps[index], updated: Date.now() }
+    if (index < steps.length - 1) return { ...progress, current: steps[index] }
     // Registration precedes the final monitoring check, as in Core.
     const serverId = job.plan.serverId ?? create(info, target, facts.release).id
     if (index < steps.length)
       return {
-        ...job,
+        ...progress,
         plan: { ...job.plan, serverId },
-        completed: steps.slice(0, index),
         current: 'finish',
-        updated: Date.now(),
       }
     const result = {
       ...facts,
+      reboot: rebootRequired,
       agent: true,
       passwordDisabled: facts.passwordDisabled || profile.disablePassword,
       rootDisabled: facts.rootDisabled || profile.disableRoot,
@@ -90,11 +96,10 @@ export function setupSimulation(
     }
     result.dockerGuard = profile.firewall ? !!result.docker && result.ufw : facts.dockerGuard
     return {
-      ...job,
+      ...progress,
       plan: { ...job.plan, serverId },
-      completed: steps,
       current: 'finish',
-      updated: Date.now(),
+      updated: job.started + steps.length * stepMs,
       status: 'done',
       result,
     }
@@ -219,6 +224,7 @@ export function setupSimulation(
       const job: SetupJob = {
         plan,
         completed: [],
+        durations: {},
         current: 'check',
         status: 'running',
         problem: null,

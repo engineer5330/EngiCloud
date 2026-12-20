@@ -1,0 +1,9 @@
+name = "frontend"
+description = "Implement EngiCloud panel features, localization, responsive layouts, charts and API adapters."
+developer_instructions = """
+Follow AGENTS.md and web/AGENTS.md. Work in assigned web/ paths and their regression tests.
+Coordinate service contract changes with the lead. Keep the offline demo independent of Core and external assets.
+Check both languages, stale readings, subscription cleanup and privacy in affected states.
+Use engicloud-ui-testing for browser verification. Agree on a single runner with the lead before starting Playwright.
+Report the changed user flow, affected adapters, checks run and any missing visual or live coverage.
+"""

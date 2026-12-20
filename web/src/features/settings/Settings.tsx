@@ -1,8 +1,12 @@
+import { ThresholdFields } from './Thresholds'
+import Diagnostics from './Diagnostics'
+import { panelVersion } from '@/services/version'
 import { useState, type ReactNode, type FormEvent } from 'react'
 import { useSearch, useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import {
   Bell,
+  Activity,
   Monitor,
   KeyRound,
   Shield,
@@ -29,6 +33,7 @@ const sections = [
   ['notifications', 'Notifications', Bell],
   ['account', 'Account', User],
   ['security', 'Security', Shield],
+  ['diagnostics', 'Core diagnostics', Activity],
   ['about', 'About', Info],
 ] as const
 const zones = Array.from(
@@ -38,7 +43,9 @@ const zones = Array.from(
     ...Intl.supportedValuesOf('timeZone'),
   ]),
 )
-type Toggle = { [K in keyof Preferences]: Preferences[K] extends boolean ? K : never }[keyof Preferences]
+type Toggle = {
+  [K in keyof Preferences]-?: Preferences[K] extends boolean ? K : never
+}[keyof Preferences]
 function ToggleRow({ name, label, hint }: { name: Toggle; label: Key; hint?: Key }) {
   const t = useT(),
     checked = usePreferences((s) => s.settings[name])
@@ -182,12 +189,6 @@ function Notifications() {
   const prefs = usePreferences((s) => s.settings),
     t = useT()
   const [form, set] = useState(prefs)
-  const fields = [
-    ['cpu', 'CPU'],
-    ['memory', 'RAM'],
-    ['disk', 'Disk'],
-    ['delay', 'Notification delay (seconds)'],
-  ] as const
   const channels = [
     prefs.telegram ? 'Telegram' : '',
     prefs.emailAlerts ? t('Email') : '',
@@ -195,9 +196,15 @@ function Notifications() {
   ].filter(Boolean)
   async function save(e: FormEvent) {
     e.preventDefault()
-    const { cpu, memory, disk, delay } = form
+    const { thresholds, delay } = form
     try {
-      await update({ cpu, memory, disk, delay })
+      await update({
+        thresholds,
+        cpu: thresholds?.cpu?.warning ?? form.cpu,
+        memory: thresholds?.memory?.warning ?? form.memory,
+        disk: thresholds?.disk?.warning ?? form.disk,
+        delay,
+      })
       toast.success(t('Changes saved'))
     } catch {
       reportError()
@@ -228,20 +235,20 @@ function Notifications() {
       )}
       <Section label="Thresholds">
         <form className="stack" onSubmit={save}>
-          <div className="form-grid">
-            {fields.map(([key, label]) => (
-              <Field key={key} label={t(label) + (key === 'delay' ? '' : ' (%)')}>
-                <input
-                  type="number"
-                  required
-                  min={key === 'delay' ? 0 : 1}
-                  max={key === 'delay' ? 3600 : 100}
-                  value={Number.isNaN(form[key]) ? '' : form[key]}
-                  onChange={(e) => set({ ...form, [key]: e.currentTarget.valueAsNumber })}
-                />
-              </Field>
-            ))}
-          </div>
+          <ThresholdFields
+            rules={form.thresholds}
+            onChange={(thresholds) => set({ ...form, thresholds })}
+          />
+          <Field label={t('Notification delay (seconds)')}>
+            <input
+              type="number"
+              required
+              min={0}
+              max={3600}
+              value={Number.isFinite(form.delay) ? form.delay : ''}
+              onChange={(e) => set({ ...form, delay: e.currentTarget.valueAsNumber })}
+            />
+          </Field>
           <div className="actions">
             <Submit>{t('Save changes')}</Submit>
           </div>
@@ -470,7 +477,7 @@ function About() {
       </div>
       <Pairs
         pairs={[
-          ['Version', isLive ? 'v0.2.0' : 'v0.1.0 Monitor'],
+          ['Web Panel', panelVersion],
           ['Data source', isLive ? 'EngiCloud Core' : t('Local simulation')],
           ['Platform', navigator.platform],
           ['Time zone', Intl.DateTimeFormat().resolvedOptions().timeZone],
@@ -508,6 +515,7 @@ export default function Settings() {
     notifications: Notifications,
     account: Account,
     security: Security,
+    diagnostics: Diagnostics,
     about: About,
   }[key]
   return (

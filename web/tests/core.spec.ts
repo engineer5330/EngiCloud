@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page, type WebSocketRoute } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 
@@ -73,6 +73,7 @@ test('local Core setup, one-time enrollment and server details', async ({ page, 
       data: report,
     })
   const enrolled = await enroll()
+  const registeredAt = Date.now()
   expect(enrolled.status()).toBe(200)
   expect((await enroll()).status()).toBe(401)
   await expect(dialog.locator('.success')).toBeVisible({ timeout: 12000 })
@@ -102,4 +103,264 @@ test('local Core setup, one-time enrollment and server details', async ({ page, 
   )
   expect([password, replacement, token!, code].some((value) => storage.includes(value))).toBe(false)
   expect(issues).toEqual([])
+
+  const { id, key } = await enrolled.json()
+  const server = local + '/servers/' + id
+  const agent = local + '/api/v1/agent/'
+  const headers = { 'X-EngiCloud-Agent': key }
+  const protocol = await request.get(agent + 'protocol')
+  expect(protocol.status()).toBe(200)
+  const { version, protocol: revision } = await protocol.json()
+  expect(revision).toBe(2)
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await test.step('Override the legacy disk threshold while retaining other global alerts', async () => {
+    await page.goto(server)
+    await expect(page.locator('.metadata')).toContainText('Доступно обновление')
+    await expect(chart(page, 'Время CPU')).toContainText('Нет данных')
+    await tab(page, 'Настройки').click()
+    await page.getByText('Изменить глобальные пороги для сервера').click()
+    await page.getByRole('switch', { name: 'Диск · Наследовать глобальные настройки' }).click()
+    await page.getByLabel('Диск (%)').fill('75')
+    await page.getByLabel('Диск · Критическое значение (%)').fill('85')
+    await page.getByLabel('Диск · Восстановление (%)').fill('65')
+    await save(page)
+  })
+  // Leave time for two normal five-second measurements after enrollment.
+  await expect.poll(() => Date.now() - registeredAt, { timeout: 15000 }).toBeGreaterThan(10000)
+  const sampledAt = Date.now()
+  const live = {
+    ...report,
+    protocol: revision,
+    sampledAt,
+    bootId: 'test-boot',
+    system: { ...report.system, agent: version },
+    cpu: 14,
+    disk: 80,
+    uptime: report.uptime + 5000,
+    extra: {
+      cpuUser: 10,
+      cpuSystem: 4,
+      cpuIdle: 86,
+      load5: 0.24,
+      ramFree: 1.28,
+      tcpEstablished: 11,
+      psiMemory: 24,
+      oom: 0,
+    },
+    drives: [
+      {
+        name: 'vdb1',
+        mount: '/data',
+        fs: 'ext4',
+        capacity: 20,
+        used: 16,
+        read: 0,
+        write: 0,
+        iops: 0,
+        inodesTotal: 1000,
+        inodesUsed: 970,
+        inodesFree: 30,
+        ioAvailable: false,
+      },
+    ],
+    interfaces: [
+      {
+        name: 'ens3',
+        ip: report.ip,
+        connections: 11,
+        errors: 3,
+        dropped: 7,
+        ifIndex: 2,
+        counted: true,
+        rx: report.rx,
+        tx: report.tx,
+        rxBytes: report.rxBytes,
+        txBytes: report.txBytes,
+      },
+    ],
+  }
+  await test.step('Upgrade to protocol v2 and retry an out-of-order history batch', async () => {
+    const sent = await request.post(agent + 'report', { headers, data: live })
+    expect(sent.status()).toBe(204)
+    const delayed = {
+      ...live,
+      sampledAt: sampledAt - 5000,
+      uptime: live.uptime - 5000,
+      cpu: 44,
+      disk: 20,
+      extra: { ...live.extra, cpuUser: 40, cpuIdle: 56, psiMemory: 2, oom: 3 },
+      drives: [{ ...live.drives[0], used: 4, inodesUsed: 100, inodesFree: 900 }],
+    }
+    const tooOld = await request.post(agent + 'batch', {
+      headers,
+      data: { samples: [{ ...delayed, sampledAt: registeredAt - 60000 }] },
+    })
+    expect(tooOld.status()).toBe(400)
+    const samples = [
+      delayed,
+      {
+        ...delayed,
+        sampledAt: sampledAt - 10000,
+        uptime: live.uptime - 10000,
+        cpu: 24,
+        extra: { ...delayed.extra, cpuUser: 20, cpuIdle: 76, oom: 0 },
+      },
+    ]
+    for (let i = 0; i < 2; i++) {
+      const batch = await request.post(agent + 'batch', { headers, data: { samples } })
+      expect(batch.status()).toBe(204)
+    }
+    await page.goto(server)
+    await expect(page.locator('.metadata')).toContainText(version)
+    await expect(page.locator('.metadata')).not.toContainText('Доступно обновление')
+    await expect(page.locator('.detail-stats .value').first()).toHaveText('14%')
+    await expect(chart(page, 'Время CPU').locator('tbody tr').first().locator('td')).toHaveText([
+      '10',
+      '10',
+      '23.33',
+      '40',
+    ])
+    await expect(
+      chart(page, 'Завершения процессов из-за нехватки памяти (OOM)').locator('tbody td'),
+    ).toHaveText(['0', '0', '1', '3'])
+    await tab(page, 'Система').click()
+    await expect(pair(page, 'Совместимость агента')).toHaveText('Совместим')
+    await expect(pair(page, 'Обновление агента')).toHaveText('Актуальная версия')
+    await tab(page, 'Сеть').click()
+    await expect(page.getByRole('combobox', { name: 'Интерфейс' })).toHaveValue('ens3')
+    await expect(chart(page, 'Счётчики пакетов').locator('tbody td:first-of-type')).toHaveText([
+      '3',
+      '7',
+    ])
+    await expect(
+      chart(page, 'Соединения TCP').locator('tbody tr').nth(1).locator('td').first(),
+    ).toHaveText('11')
+    await expect(chart(page, 'Состояния TCP')).toContainText('Нет данных')
+    await page.screenshot({ path: info.outputPath('network-v2.png') })
+  })
+  await test.step('Persist a custom monthly quota, direction, reset day and thresholds', async () => {
+    await page.getByLabel('Лимит в месяц (ГБ)').fill('125')
+    await page.getByLabel('День сброса').selectOption('12')
+    await page.getByLabel('Учитывать трафик').selectOption('tx')
+    await page.getByLabel('Пороги трафика (%)').fill('50, 75, 99')
+    await save(page)
+    await page.reload()
+    await tab(page, 'Сеть').click()
+    await expect(page.getByLabel('Лимит в месяц (ГБ)')).toHaveValue('125')
+    await expect(page.getByLabel('День сброса')).toHaveValue('12')
+    await expect(page.getByLabel('Учитывать трафик')).toHaveValue('tx')
+    await expect(page.getByLabel('Пороги трафика (%)')).toHaveValue('50, 75, 99')
+    await expect(page.locator('.traffic')).toContainText('/ 125 GB')
+    await tab(page, 'Настройки').click()
+    await page.getByText('Изменить глобальные пороги для сервера').click()
+    await expect(page.getByLabel('Диск (%)')).toHaveValue('75')
+  })
+  await test.step('Only current disk, inode and PSI incidents open, with a link to the affected mount', async () => {
+    await page.goto(local + '/incidents')
+    await page.getByLabel('Статус', { exact: true }).selectOption('active')
+    const rows = page.locator('.event-table tbody tr')
+    await expect(rows).toHaveCount(3)
+    await expect(rows.filter({ hasText: 'Мало места на диске' })).toContainText(
+      'Диск заполнен на · /data · 80%',
+    )
+    await expect(rows.filter({ hasText: 'Высокая нагрузка на ресурсы' })).toContainText(
+      'Нехватка памяти · 24%',
+    )
+    await expect(rows.filter({ hasText: 'Заканчиваются иноды' })).toContainText('/data · 97%')
+    await page.getByRole('button', { name: 'Заканчиваются иноды' }).click()
+    await expect(pair(page, 'Максимальное значение')).toHaveText('97%')
+    const history = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return (
+        url.pathname === '/api/v1/history' &&
+        url.searchParams.get('id') === id &&
+        url.searchParams.get('resource') === 'drive:/data' &&
+        url.searchParams.has('end')
+      )
+    })
+    await dialog.getByRole('link', { name: 'Открыть график' }).click()
+    expect((await history).status()).toBe(200)
+    await expect(page.locator('.incident-chart')).toContainText('Время инцидента')
+    await expect(tab(page, 'Хранилище')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('combobox', { name: 'Точка монтирования' })).toHaveValue('/data')
+    const inode = page.locator('.metric-chart').first()
+    await expect(inode).toHaveAttribute('aria-label', 'Использование инодов')
+    await expect(inode.locator('canvas')).toBeVisible()
+    await expect(inode.locator('tbody td')).toHaveText(['97', '10', '39', '97'])
+    await expect(chart(page, 'IOPS')).toContainText('Нет данных')
+    await page.screenshot({ path: info.outputPath('incident-v2.png') })
+    await page.getByRole('button', { name: 'К текущим данным' }).click()
+    await expect(page).toHaveURL(server)
+  })
+  await test.step('Recover Core diagnostics from a truncated response', async () => {
+    const api = local + '/api/v1/diagnostics'
+    await page.route(api, (route) => route.fulfill({ contentType: 'application/json', body: '{' }))
+    await page.goto(local + '/settings?section=diagnostics')
+    await expect(page.locator('.notice')).toContainText('Диагностика недоступна')
+    await page.unroute(api)
+    await page.getByRole('button', { name: 'Повторить' }).click()
+    await expect(pair(page, 'Версия Core')).toHaveText(version)
+    await expect(pair(page, 'Зарегистрировано агентов')).toHaveText('1')
+    await expect(pair(page, 'Отчёты с момента запуска')).toHaveText('3')
+    await expect(pair(page, 'Размер базы')).toContainText('WAL')
+    await expect(pair(page, 'База данных')).toHaveText('Подключено')
+  })
+  await test.step('Keep the last good readings until both WebSocket and REST recover', async () => {
+    await connectionRecovery(page, server)
+  })
+  expect(issues).toEqual([])
 })
+
+const chart = (page: Page, name: string) => page.getByRole('region', { name, exact: true })
+const tab = (page: Page, name: string) =>
+  page.locator('.tabs').getByRole('button', { name, exact: true })
+const pair = (page: Page, name: string) =>
+  page
+    .locator('.pairs > div')
+    .filter({ has: page.getByText(name, { exact: true }) })
+    .locator('dd')
+async function save(page: Page) {
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByText('Изменения сохранены')).toBeVisible()
+}
+
+async function connectionRecovery(page: Page, server: string) {
+  await page.clock.install()
+  let socket: WebSocketRoute | undefined
+  let blocked = false
+  await page.routeWebSocket('**/api/v1/live', (ws) => {
+    if (blocked) ws.onMessage(() => ws.close())
+    else {
+      socket = ws
+      ws.connectToServer()
+    }
+  })
+  await page.goto(server)
+  const connection = page.locator('.core-state')
+  const data = page.locator('.detail-stats .value').first()
+  await expect(connection).toHaveText('Подключено')
+  await expect(data).toHaveText('14%')
+  blocked = true
+  await socket!.close()
+  await expect(connection).toHaveText('Восстановление связи')
+  const api = local + '/api/v1/state'
+  const polled = page.waitForResponse(api)
+  await page.clock.fastForward(7000)
+  expect((await polled).status()).toBe(200)
+  await page.route(api, (route) => route.fulfill({ contentType: 'application/json', body: '{' }))
+  await page.clock.fastForward(7000)
+  await expect(connection).toHaveText('Данные устарели')
+  await expect(data).toHaveText('14%')
+  await page.clock.fastForward(31000)
+  await expect(connection).toHaveText('Связь потеряна')
+  await expect(page.locator('main [role=status]')).toContainText(
+    'Показаны данные последнего успешного ответа Core.',
+  )
+  await expect(data).toHaveText('14%')
+  await page.unroute(api)
+  blocked = false
+  await page.clock.fastForward(31000)
+  await expect(connection).toHaveText('Подключено')
+  await expect(page.locator('main .notice.warning')).toHaveCount(0)
+  await expect(data).toHaveText('14%')
+}

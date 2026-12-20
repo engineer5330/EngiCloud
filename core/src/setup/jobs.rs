@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{nodes, now, App};
 use sqlx::Row;
-use tokio::time::{sleep, timeout, Duration};
+use tokio::time::{sleep, timeout, Duration, Instant};
 
 pub async fn recover(app: &App) -> anyhow::Result<()> {
     let rows = sqlx::query("SELECT report FROM setup_jobs WHERE active=1")
@@ -15,6 +15,7 @@ pub async fn recover(app: &App) -> anyhow::Result<()> {
         let mut job: Job = serde_json::from_str(row.get("report"))?;
         job.status = Status::Failed;
         job.problem = Some(if job.restore_by.is_some() {
+            job.cause.get_or_insert(Problem::Interrupted);
             Problem::Unknown
         } else {
             Problem::Interrupted
@@ -41,6 +42,21 @@ pub(super) async fn start(app: App, review: Review) -> Outcome<Job> {
     if pin.as_deref() != Some(&plan.fingerprint) {
         return Err(Problem::HostChanged);
     }
+    // A second preview of the same machine may still be pending when a
+    // previous attempt finishes. Require a fresh host-key check for a retry,
+    // including when the other attempt used a different port or address.
+    let superseded = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM setup_jobs
+         WHERE active=0 AND updated>? AND (address=? OR json_extract(report,'$.plan.fingerprint')=?))",
+    )
+    .bind(review.checked_at)
+    .bind(&address)
+    .bind(&plan.fingerprint)
+    .fetch_one(&mut *tx)
+    .await?;
+    if superseded {
+        return Err(Problem::Expired);
+    }
     let server: Option<String> = sqlx::query_scalar("SELECT id FROM servers WHERE name=?")
         .bind(&plan.name)
         .fetch_optional(&mut *tx)
@@ -54,6 +70,8 @@ pub(super) async fn start(app: App, review: Review) -> Outcome<Job> {
         status: Status::Running,
         current: Step::Check,
         completed: vec![],
+        durations: Default::default(),
+        reboot_required: None,
         problem: None,
         cause: None,
         started: at,
@@ -72,9 +90,10 @@ pub(super) async fn start(app: App, review: Review) -> Outcome<Job> {
     let mut run = job.clone();
     tokio::spawn(async move {
         let mut pipe = review.pipe;
+        let mut step_started = Instant::now();
         let outcome = timeout(
             Duration::from_secs(5400),
-            run.execute(&app, &mut pipe, &review.inspection),
+            run.execute(&app, &mut pipe, &review.inspection, &mut step_started),
         )
         .await;
         // An interrupted request leaves a frame outstanding. Do not interpret
@@ -84,6 +103,8 @@ pub(super) async fn start(app: App, review: Review) -> Outcome<Job> {
         match outcome {
             Ok(()) => run.status = Status::Done,
             Err(problem) => {
+                run.durations
+                    .insert(run.current, step_started.elapsed().as_millis() as u64);
                 run.problem = Some(problem);
                 if run.restore_by.is_some() {
                     run.cause = Some(problem);
@@ -101,11 +122,12 @@ pub(super) async fn start(app: App, review: Review) -> Outcome<Job> {
                     // A package or registration step may have made partial
                     // progress. Show only what we can still verify.
                     if let Ok(Ok(report)) = timeout(Duration::from_secs(20), pipe.inspect()).await {
+                        run.reboot_required = Some(report.facts.reboot);
                         run.result = Some(report.facts);
                     }
                 }
                 run.status = Status::Failed;
-                if run.reconcile(&app).await.is_err() {
+                if run.reconcile(&app).await.is_err() && run.restore_by.is_none() {
                     run.problem = Some(Problem::Internal);
                 }
             }
@@ -136,13 +158,20 @@ impl Job {
         Ok(())
     }
 
-    async fn execute(&mut self, app: &App, pipe: &mut Pipe, before: &Inspection) -> Outcome<()> {
+    async fn execute(
+        &mut self,
+        app: &App,
+        pipe: &mut Pipe,
+        before: &Inspection,
+        step_started: &mut Instant,
+    ) -> Outcome<()> {
         let profile = self.plan.profile.clone();
         let mode = self.plan.firewall_mode.ok_or(Problem::Invalid)?;
         let id = self.plan.id.clone();
         let port = before.facts.ssh_port;
         for step in self.plan.steps.clone() {
             self.current = step;
+            *step_started = Instant::now();
             self.save(app).await?;
             if matches!(step, Step::Firewall | Step::Hardening) && self.restore_by.is_none() {
                 pipe.perform(Action::Arm {
@@ -163,7 +192,17 @@ impl Job {
                         return Err(Problem::Changed);
                     }
                 }
-                Step::Updates => pipe.perform(Action::Updates).await?,
+                Step::Updates => {
+                    pipe.perform(Action::Updates).await?;
+                    let check = pipe.inspect().await?;
+                    self.reboot_required = Some(check.facts.reboot);
+                    if check.pending || check.agent_hash != before.agent_hash {
+                        return Err(Problem::Changed);
+                    }
+                    if !check.facts.updates_enabled || check.facts.update_conflict {
+                        return Err(Problem::Packages);
+                    }
+                }
                 Step::Docker => pipe.perform(Action::Docker).await?,
                 Step::Firewall => {
                     pipe.perform(Action::Firewall {
@@ -198,6 +237,7 @@ impl Job {
                 Step::Agent => self.enroll(app, pipe).await?,
                 Step::Finish => {
                     let report = pipe.inspect().await?;
+                    self.reboot_required = Some(report.facts.reboot);
                     if report.pending {
                         return Err(Problem::Unknown);
                     }
@@ -225,6 +265,8 @@ impl Job {
                     self.result = Some(report.facts);
                 }
             }
+            self.durations
+                .insert(step, step_started.elapsed().as_millis() as u64);
             self.completed.push(step);
         }
         Ok(())
@@ -269,16 +311,24 @@ impl Job {
         if self.plan.server_id.is_some() {
             self.save(app).await?;
         }
+        result?;
+        if self.plan.server_id.is_none() {
+            return Err(Problem::Agent);
+        }
+        // Enrollment, historical samples and retries do not advance this
+        // counter. Two distinct live reports prove the service keeps running.
         for _ in 0..30 {
-            let row = sqlx::query("SELECT since,updated FROM servers WHERE id=?")
-                .bind(&id)
-                .fetch_optional(&app.db)
-                .await?;
-            let Some(row) = row else {
-                return result.and(Err(Problem::Agent));
-            };
-            if result.is_err() || row.get::<i64, _>("updated") > row.get::<i64, _>("since") {
-                return result;
+            if sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM servers s JOIN agent_activity a ON a.server=s.id
+                    WHERE s.id=? AND a.reports>=2 AND s.updated>s.since
+                    AND s.updated>? AND s.offline IS NULL)",
+            )
+            .bind(&id)
+            .bind(now() - 30_000)
+            .fetch_one(&app.db)
+            .await?
+            {
+                return Ok(());
             }
             sleep(Duration::from_secs(1)).await;
         }
@@ -335,6 +385,7 @@ impl Job {
         if let Ok(f) = verified {
             self.problem = Some(Problem::Restored);
             self.restore_by = None;
+            self.reboot_required = Some(f.reboot);
             self.result = Some(f);
         } else {
             self.problem = Some(Problem::Unknown);
