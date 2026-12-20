@@ -98,6 +98,27 @@ test('systemd selection validates custom units and maintenance can be removed', 
   await modal.getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'API maintenance' })).toHaveCount(0)
 })
+test('response charts stay inside the viewport while resizing to mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 960 })
+  await page.goto('/monitors/gateway?section=response')
+  const plot = page.locator('.plot').first()
+  const canvas = plot.locator('canvas').first()
+  await expect(canvas).toBeVisible()
+  expect(await canvas.evaluate((node) => node.clientWidth)).toBeGreaterThan(360)
+
+  // Capture layout before ResizeObserver updates the desktop canvas.
+  const widths = await page.evaluateHandle(() => {
+    const measured: number[] = []
+    window.addEventListener('resize', () => measured.push(document.documentElement.scrollWidth), {
+      once: true,
+    })
+    return measured
+  })
+  await page.setViewportSize({ width: 360, height: 960 })
+  await expect.poll(() => widths.jsonValue()).toEqual([360])
+  await expect(canvas).toHaveJSProperty('clientWidth', await plot.evaluate((node) => node.clientWidth))
+})
+
 for (const ru of [false, true]) {
   test('responsive monitoring in ' + (ru ? 'Russian' : 'English'), async ({ page }, info) => {
     test.setTimeout(90000)

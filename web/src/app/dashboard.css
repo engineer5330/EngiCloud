@@ -101,6 +101,8 @@
   width: 100%;
   height: 202px;
   min-width: 0;
+  /* Keep the previous canvas inside the plot until ECharts handles the resize. */
+  overflow: clip;
   touch-action: pan-y;
 }
 .main-chart .plot {
