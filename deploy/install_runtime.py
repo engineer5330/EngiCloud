@@ -172,6 +172,10 @@ def deploy(revision, migration_wait=DEFAULT_MIGRATION_WAIT):
     ipc = ROOT / 'ssh-ipc'
     ipc.mkdir(mode=0o700, exist_ok=True)
     ipc.chmod(0o700)
+    # The optional site updater is reachable from Core only, never from the SSH worker.
+    updates = ROOT / 'site-ipc'
+    updates.mkdir(mode=0o700, exist_ok=True)
+    updates.chmod(0o700)
     # Both containers need to exclude the host's public interfaces, which
     # are not visible on their isolated Docker bridges.
     with tempfile.NamedTemporaryFile('w', dir=ipc, delete=False) as out:

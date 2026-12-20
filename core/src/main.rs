@@ -15,6 +15,7 @@ mod reports;
 mod scheduler;
 mod services;
 mod setup;
+mod site_update;
 mod storage;
 mod vault;
 
@@ -100,6 +101,7 @@ struct App {
     changes: watch::Sender<u64>,
     installer: String,
     provision: setup::Manager,
+    site_update: site_update::Client,
 }
 impl App {
     fn changed(&self, scope: &str, id: &str) {
@@ -169,6 +171,9 @@ impl App {
             changes: watch::channel(0).0,
             installer,
             provision: setup::Manager::new(env::var_os("ENGICLOUD_SSH_SOCKET").map(PathBuf::from)),
+            site_update: site_update::Client::new(
+                env::var_os("ENGICLOUD_SITE_UPDATE_SOCKET").map(PathBuf::from),
+            ),
         };
         if !auth::configured(&app).await? && !app.setup.exists() {
             use std::{io::Write, os::unix::fs::OpenOptionsExt};
@@ -220,6 +225,7 @@ fn router(app: App) -> Router {
         .merge(notifications::routes())
         .merge(channels::routes())
         .merge(reports::routes())
+        .merge(site_update::routes())
         .route("/incidents/stats", get(incidents::stats))
         .route(
             "/incidents/{id}/timeline",

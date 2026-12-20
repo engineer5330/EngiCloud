@@ -23,6 +23,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    outputs:
+      tree: ${{ steps.site.outputs.tree }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -40,6 +42,17 @@ jobs:
           pnpm test
           python3 -B -m unittest discover -s deploy
           VITE_DATA_SOURCE=api pnpm build --base /projects/engicloud/
+      - name: Identify the static tree
+        id: site
+        working-directory: web/dist
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_SHA" > revision.txt
+          git init -q --bare --object-format=sha1 "$RUNNER_TEMP/site.git"
+          export GIT_DIR="$RUNNER_TEMP/site.git" GIT_WORK_TREE="$PWD"
+          git add -f -- index.html assets revision.txt
+          tree=$(git write-tree)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: static-site
@@ -48,6 +61,7 @@ jobs:
           retention-days: 3
 
   publish:
+    name: publish ${{ needs.build.outputs.tree }}
     runs-on: ubuntu-latest
     needs: build
     timeout-minutes: 5
@@ -62,12 +76,20 @@ jobs:
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_TREE: ${{ needs.build.outputs.tree }}
         run: |
           set -euo pipefail
           test -s index.html
           test -d assets
+          test "$(cat revision.txt)" = "$GITHUB_SHA"
+          git init -q -b site --object-format=sha1
+          git add -f -- index.html assets revision.txt
+          tree=$(git write-tree)
+          if [[ "$tree" != "$EXPECTED_TREE" ]]; then
+            echo "Downloaded site does not match the build."
+            exit 1
+          fi
           gh auth setup-git
-          git init -q -b site
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
@@ -79,8 +101,6 @@ jobs:
             git fetch --depth=1 origin refs/heads/site
             git update-ref refs/heads/site FETCH_HEAD
           fi
-          echo "$GITHUB_SHA" > revision.txt
-          git add -- index.html assets revision.txt
           if git diff --cached --quiet; then
             echo "The site branch already contains this build."
             exit 0

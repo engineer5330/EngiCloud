@@ -1,0 +1,13 @@
+[Unit]
+Description=EngiCloud site update
+
+[Service]
+EnvironmentFile=%h/.config/engicloud/site-update.env
+ExecStart=/usr/bin/python3 -B %h/engicloud/site-update/site_update.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0
+RuntimeMaxSec=150

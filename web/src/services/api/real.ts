@@ -1,3 +1,4 @@
+import { siteUpdateApi } from './siteUpdate'
 import { monitorApi } from './monitors'
 import { maintenanceApi } from './maintenance'
 import { unitApi } from './services'
@@ -93,6 +94,7 @@ export function createApi(api: string): Services {
       }))
   }
   return {
+    siteUpdate: siteUpdateApi(request),
     monitors: monitorApi(request),
     units: unitApi(request),
     maintenance: maintenanceApi(request),

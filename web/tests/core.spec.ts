@@ -1,6 +1,8 @@
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
+import { createServer } from 'node:net'
+import { once } from 'node:events'
 
 const local = 'http://127.0.0.1:15173'
 test('local Core setup, one-time enrollment and server details', async ({ page, request }, info) => {
@@ -8,8 +10,20 @@ test('local Core setup, one-time enrollment and server details', async ({ page, 
   const dir = process.env.ENGICLOUD_TEST_DATA
   if (!dir) throw new Error('Run pnpm test:core with a disposable database')
   const issues: string[] = []
+  const updateEndpoint = local + '/api/v1/site-update/apply'
+  let expectingPasswordRejection = false
   page.on('pageerror', (error) => issues.push(error.message))
   page.on('console', (message) => {
+    // Chromium logs the intentional failed owner confirmation as a resource error.
+    if (
+      expectingPasswordRejection &&
+      message.location().url === updateEndpoint &&
+      message.type() === 'error' &&
+      /^Failed to load resource: .*\b403\b/.test(message.text())
+    ) {
+      expectingPasswordRejection = false
+      return
+    }
     if (['warning', 'error'].includes(message.type())) issues.push(message.text())
   })
   const code = readFileSync(dir + '/setup-code', 'utf8').trim()
@@ -395,6 +409,67 @@ test('local Core setup, one-time enrollment and server details', async ({ page, 
     await owner.fill(replacement)
     await dialog.getByRole('button', { name: 'Удалить', exact: true }).click()
     await expect(card).toHaveCount(0)
+  })
+  await test.step('Approve an exact site build through Core and a disposable socket', async () => {
+    await page.goto(local + '/settings?section=about')
+    const check = page.getByRole('button', { name: 'Проверить обновления' })
+    await check.click()
+    await expect(page.getByText('Служба обновления сайта не настроена.')).toBeVisible()
+    const current = 'a'.repeat(40)
+    const revision = 'b'.repeat(40)
+    const site = 'c'.repeat(40)
+    const actions: string[] = []
+    const service = createServer({ allowHalfOpen: true }, (socket) => {
+      let line = ''
+      socket.setEncoding('utf8').on('data', (part) => (line += part))
+      socket.on('end', () => {
+        const body = JSON.parse(line)
+        const checking = body.action === 'check'
+        const valid = checking
+          ? Object.keys(body).length === 1
+          : body.action === 'apply' &&
+            Object.keys(body).length === 4 &&
+            body.current === current &&
+            body.revision === revision &&
+            body.site === site
+        actions.push(valid ? body.action : 'unexpected')
+        const reply = checking
+          ? { status: 'available', current, revision, site }
+          : { status: 'updated', current: revision, revision, site }
+        socket.end(JSON.stringify(reply) + '\n')
+      })
+    })
+    service.listen(dir + '/site-update.sock')
+    await once(service, 'listening')
+    try {
+      await check.click()
+      await page.getByRole('button', { name: 'Обновить из GitHub' }).click()
+      const pass = dialog.locator('[name=currentPassword]')
+      const submit = dialog.getByRole('button', { name: 'Подтвердить обновление' })
+      await expect(dialog.getByText(revision, { exact: true })).toBeVisible()
+      await page.screenshot({ path: info.outputPath('site-owner.png') })
+      await pass.fill(password)
+      expectingPasswordRejection = true
+      const denial = page.waitForResponse(updateEndpoint)
+      await submit.click()
+      expect((await denial).status()).toBe(403)
+      await expect(dialog.getByRole('alert')).toContainText('Проверьте текущий пароль владельца.')
+      expectingPasswordRejection = false
+      await expect(pass).toHaveValue('')
+      expect(actions).toEqual(['check'])
+      const rejected = Date.now()
+      await expect.poll(() => Date.now() - rejected).toBeGreaterThan(1500)
+      await pass.fill(replacement)
+      await submit.click()
+      await expect(page.getByRole('button', { name: 'Перезагрузить страницу' })).toBeVisible()
+      expect(actions).toEqual(['check', 'apply'])
+      const stored = await page.evaluate(() =>
+        JSON.stringify([localStorage, sessionStorage, location.href]),
+      )
+      expect([password, replacement].some((value) => stored.includes(value))).toBe(false)
+    } finally {
+      service.close()
+    }
   })
   await test.step('Keep the last good readings until both WebSocket and REST recover', async () => {
     await connectionRecovery(page, server)
