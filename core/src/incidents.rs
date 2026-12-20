@@ -57,6 +57,9 @@ pub fn settings(prefs: &Value) -> Result<Thresholds> {
 fn default_rule(kind: &str) -> Threshold {
     let (warning, critical, recovery) = match kind {
         "memory" => (85., 95., 80.),
+        "ioWait" | "steal" => (15., 30., 10.),
+        "load" => (100., 200., 80.),
+        "forecast" => (100., 150., 95.),
         "pressure" => (20., 50., 10.),
         "oom" => (1., 1., 0.),
         _ => (90., 95., 85.),
@@ -97,6 +100,13 @@ fn readings(r: &Report) -> BTreeMap<Key, f64> {
     };
     add("cpu", "", r.cpu);
     add("memory", "", r.memory);
+    add("swap", "", r.swap);
+    add("load", "", r.load * 100. / f64::from(r.cores.max(1)));
+    for (key, kind) in [("cpuIoWait", "ioWait"), ("cpuSteal", "steal")] {
+        if let Some(value) = r.extra.get(key) {
+            add(kind, "", *value)
+        }
+    }
     if r.drives.is_empty() {
         add("disk", "", r.disk);
     }
@@ -218,9 +228,31 @@ impl Timers {
     }
 }
 
-async fn close(db: &mut SqliteConnection, event: i64, at: i64) -> Result<()> {
-    sqlx::query("UPDATE events SET ended=? WHERE id=?")
+// End tracking without publishing a recovery that was never observed.
+pub async fn retire(db: &mut SqliteConnection, events: Vec<i64>, at: i64) -> sqlx::Result<()> {
+    for event in events {
+        sqlx::query("UPDATE timeline SET kind='retired' WHERE event=? AND kind='resolved'")
+            .bind(event)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query("DELETE FROM notices WHERE event=? AND phase='resolved'")
+            .bind(event)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query("UPDATE notices SET routed=1 WHERE event=?")
+            .bind(event)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query("UPDATE deliveries SET status='cancelled',finished=? WHERE event=? AND status IN ('pending','retrying')")
+            .bind(at).bind(event).execute(&mut *db).await?;
+    }
+    Ok(())
+}
+
+async fn close(db: &mut SqliteConnection, event: i64, at: i64, usage: f64) -> Result<()> {
+    sqlx::query("UPDATE events SET ended=?,recovered_value=? WHERE id=?")
         .bind(at)
+        .bind(usage)
         .bind(event)
         .execute(db)
         .await?;
@@ -254,7 +286,10 @@ async fn traffic(
             }
             return Ok(());
         }
-        close(db, event.id, at).await?;
+        close(db, event.id, at, usage).await?;
+        if !crossed.is_empty() {
+            retire(db, vec![event.id], at).await?;
+        }
     }
     // Preserve each level crossed by a large delta. Only the highest remains
     // open. If the billing cycle restarted, start again at the new level.
@@ -322,18 +357,30 @@ pub async fn evaluate(
 
     // A delayed sample can move bytes across the quota reset. Do not
     // announce provisional totals until the live stream has caught up.
+    let mut values = readings(r);
     if let Some(quota) = quota {
         let (period, usage) = metrics::usage(db, id, &prefs, quota, at).await?;
         let levels = quota.levels.as_deref().unwrap_or(&[80, 90, 95, 100]);
         let mut active = opened.remove(&("traffic".into(), String::new()));
         if let Some(previous) = active.as_ref().filter(|event| event.started < period) {
-            close(db, previous.id, period).await?;
+            close(db, previous.id, period, usage).await?;
             active = None;
         }
         traffic(db, id, levels, usage, active, at).await?;
+        if at - period >= DAY && usage < 100. {
+            let end = metrics::cycle_end(&prefs, at, quota.day);
+            values.insert(
+                ("forecast".to_owned(), String::new()),
+                usage * (end - period) as f64 / (at - period) as f64,
+            );
+        } else if let Some(forecast) = opened.remove(&("forecast".to_owned(), String::new())) {
+            close(db, forecast.id, at, usage).await?;
+            if usage >= 100. {
+                retire(db, vec![forecast.id], at).await?;
+            }
+        }
     }
 
-    let mut values = readings(r);
     // An aggregate disk alarm may predate per-mount evaluation. Continue
     // observing it until the reported aggregate actually recovers.
     let aggregate = ("disk".to_owned(), String::new());
@@ -387,7 +434,14 @@ pub async fn evaluate(
                 .execute(&mut *db)
                 .await?;
             }
-            Change::End(id) => close(db, id, at).await?,
+            Change::End(id) => {
+                sqlx::query("UPDATE events SET ended=?, recovered_value=? WHERE id=?")
+                    .bind(at)
+                    .bind(value)
+                    .bind(id)
+                    .execute(&mut *db)
+                    .await?;
+            }
             Change::None => {}
         }
         if timers != before {
@@ -412,10 +466,19 @@ pub fn event(row: &SqliteRow) -> Value {
         "active"
     };
     let mut out = json!({
-        "id":row.get::<i64,_>("id").to_string(), "serverId":row.get::<&str,_>("server"),
+        "id":row.get::<i64,_>("id").to_string(), "serverId":row.get::<Option<&str>,_>("server").unwrap_or_default(),
+        "source":row.get::<&str,_>("source"),
         "type":row.get::<&str,_>("type"), "severity":row.get::<&str,_>("severity"),
         "started":row.get::<i64,_>("started"),"status":status
     });
+    for (key, col) in [("monitorId", "monitor"), ("label", "label")] {
+        if let Some(v) = row.get::<Option<&str>, _>(col) {
+            out[key] = json!(v);
+        }
+    }
+    if let Some(v) = row.get::<Option<i64>, _>("acknowledged_at") {
+        out["acknowledgedAt"] = json!(v);
+    }
     if let Some(time) = ended {
         out["ended"] = json!(time);
     }
@@ -437,6 +500,8 @@ pub struct Filters {
     page: Option<u32>,
     limit: Option<u32>,
     server: String,
+    monitor: String,
+    source: String,
     #[serde(rename = "type")]
     kind: String,
     severity: String,
@@ -457,9 +522,9 @@ const FILTERS: &str = "
        OR (?4='acknowledged' AND ended IS NULL AND acknowledged)
        OR (?4='active' AND ended IS NULL AND NOT acknowledged))
    AND (?5 IS NULL OR started>=?5) AND (?6 IS NULL OR started<?6)
-   AND (?7 IS NULL OR id=?7)
+   AND (?7 IS NULL OR id=?7) AND (?11='' OR monitor=?11) AND (?12='' OR source=?12)
    AND ((?8='' AND ?9='') OR server IN (SELECT value FROM json_each(?10))
-       OR (?8<>'' AND instr(lower(type || ' ' || resource),?8)>0)
+       OR (?8<>'' AND instr(lower(type || ' ' || resource || ' ' || coalesce(label,'')),?8)>0)
        OR instr(',' || ?9 || ',', ',' || type || ',')>0)";
 
 pub async fn list(State(app): State<App>, Query(q): Query<Filters>) -> Result<Json<Value>> {
@@ -496,7 +561,7 @@ pub async fn list(State(app): State<App>, Query(q): Query<Filters>) -> Result<Js
     let names = serde_json::to_string(&matches)?;
     let totals = format!("SELECT count(*) {FILTERS}");
     let items = format!(
-        "SELECT * {FILTERS} ORDER BY ended IS NULL DESC,started DESC,id DESC LIMIT ?11 OFFSET ?12"
+        "SELECT * {FILTERS} ORDER BY ended IS NULL DESC,started DESC,id DESC LIMIT ?13 OFFSET ?14"
     );
     let filtered = |sql| {
         sqlx::query(sql)
@@ -510,6 +575,8 @@ pub async fn list(State(app): State<App>, Query(q): Query<Filters>) -> Result<Js
             .bind(&search)
             .bind(&q.types)
             .bind(&names)
+            .bind(&q.monitor)
+            .bind(&q.source)
     };
     let total: i64 = filtered(&totals).fetch_one(&mut *tx).await?.get(0);
     let rows = filtered(&items)
@@ -521,6 +588,49 @@ pub async fn list(State(app): State<App>, Query(q): Query<Filters>) -> Result<Js
     Ok(Json(
         json!({"total":total,"items":rows.iter().map(event).collect::<Vec<_>>()}),
     ))
+}
+
+pub async fn stats(State(app): State<App>) -> Result<Json<Value>> {
+    let row=sqlx::query("SELECT count(*),count(*) FILTER (WHERE severity='critical'),avg(coalesce(ended,?)-started),avg(ended-started),avg(acknowledged_at-started),max(coalesce(ended,?)-started),count(*) FILTER(WHERE ended IS NULL AND NOT acknowledged),count(*) FILTER(WHERE ended IS NULL),count(*) FILTER(WHERE ended IS NULL AND severity='critical') FROM events WHERE type<>'online'").bind(now()).bind(now()).fetch_one(&app.db).await?;
+    let mut out = json!({"active":row.get::<i64,_>(6),"unresolved":row.get::<i64,_>(7),"activeCritical":row.get::<i64,_>(8),"total":row.get::<i64,_>(0),"critical":row.get::<i64,_>(1),"averageMs":row.get::<Option<f64>,_>(2),"mttr":row.get::<Option<f64>,_>(3),"mtta":row.get::<Option<f64>,_>(4),"longestMs":row.get::<Option<i64>,_>(5)});
+    for (key, col) in [("servers", "server"), ("monitors", "monitor")] {
+        let top:Vec<(String,i64)>=sqlx::query_as(&format!("SELECT {col},count(*) FROM events WHERE {col} IS NOT NULL AND type<>'online' GROUP BY {col} ORDER BY count(*) DESC LIMIT 10")).fetch_all(&app.db).await?;
+        out[key] = Value::Array(
+            top.into_iter()
+                .map(|(id, count)| json!({"id":id,"count":count}))
+                .collect(),
+        );
+    }
+    Ok(Json(out))
+}
+
+pub async fn timeline(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Vec<Value>>> {
+    let rows:Vec<(i64,String,String)>=sqlx::query_as("SELECT time,kind,detail FROM (SELECT time,kind,detail,rowid FROM timeline WHERE event=? ORDER BY time DESC,rowid DESC LIMIT 500) ORDER BY time,rowid").bind(id).fetch_all(&app.db).await?;
+    if rows.is_empty() {
+        return Err(Failure(StatusCode::NOT_FOUND));
+    }
+    Ok(Json(
+        rows.into_iter()
+            .map(|(time, kind, detail)| json!({"time":time,"kind":kind,"detail":detail}))
+            .collect(),
+    ))
+}
+#[derive(Deserialize)]
+pub struct Comment {
+    comment: String,
+}
+pub async fn comment(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(input): Json<Comment>,
+) -> Result<StatusCode> {
+    let body = input.comment.trim();
+    if body.is_empty() || body.chars().count() > 2000 {
+        return Err(BAD);
+    }
+    sqlx::query("INSERT INTO timeline(event,time,kind,detail) SELECT id,?,'comment',? FROM events WHERE id=? RETURNING event").bind(now()).bind(body).bind(id).fetch_one(&app.db).await?;
+    app.changed("incidents", &id.to_string());
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

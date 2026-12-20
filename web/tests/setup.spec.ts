@@ -126,7 +126,7 @@ test('manual maintenance survives a background setup and can be turned off after
   await page.getByRole('button', { name: 'Set up via SSH' }).click()
   await button(page, 'Continue').click()
   await review(page)
-  await expect(badge).toHaveText('Online')
+  await expect(badge).toHaveText('Critical')
   await button(page, 'Simulate setup').click()
   await expect(badge).toHaveText('Maintenance')
   await page.keyboard.press('Escape')
@@ -142,7 +142,7 @@ test('manual maintenance survives a background setup and can be turned off after
   await expect(badge).toHaveText('Maintenance')
   await manual.click()
   await save.click()
-  await expect(badge).toHaveText('Online')
+  await expect(badge).toHaveText('Critical')
 })
 
 test('SSH port conflict, Ubuntu 22.04 and rollback on a tablet', async ({ page }, info) => {

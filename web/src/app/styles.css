@@ -4,6 +4,7 @@
 @import './pages.css';
 @import './setup.css';
 @import './responsive.css';
+@import './monitoring.css';
 
 @theme {
   --font-sans: 'Geist Variable', sans-serif;
@@ -597,7 +598,7 @@ select:focus,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
   }

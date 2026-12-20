@@ -591,3 +591,69 @@ async fn high_device_churn_keeps_host_history_and_does_not_starve_other_servers(
     .await;
     assert_eq!(selected[0]["stats"]["net:veth8703:rx"]["max"], 33.);
 }
+
+#[tokio::test]
+async fn upgrade_from_31_preserves_open_events_without_replaying_alerts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("core.sqlite3");
+    let owner = secret();
+    let agent = digest(secret());
+    let at = now();
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON;")
+            .unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch(include_str!("incidents.sql")).unwrap();
+        db.execute_batch("PRAGMA user_version=31; INSERT INTO owner VALUES(1,'owner@example.test','hash','{\"timezone\":\"UTC\",\"privacy\":true}');").unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES(?,?)",
+            rusqlite::params![digest(&owner), at + DAY],
+        )
+        .unwrap();
+        db.execute("INSERT INTO servers(id,name,digest,config,report,since,updated,previous_cpu) VALUES('a','node',?,'{}','{}',?,?,0)",rusqlite::params![&agent,at,at]).unwrap();
+        db.execute("INSERT INTO events(id,server,type,resource,severity,started,acknowledged,peak,threshold) VALUES(100,'a','disk','/data','critical',?,1,99,95)",[at]).unwrap();
+        db.execute(
+            "INSERT INTO samples(server,time,cpu) VALUES('a',?,23)",
+            [at],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO measurements VALUES('a',?,'{\"cpuSteal\":2}')",
+            [at],
+        )
+        .unwrap();
+        let app = App::open(dir.path().into(), secret()).await.unwrap();
+        let state = call(&app, "GET", "incidents?server=a", &owner, Value::Null, 200).await;
+        assert_eq!(state["items"][0]["status"], "acknowledged");
+        assert_eq!(state["items"][0]["resource"], "/data");
+        assert_eq!(state["items"][0]["peak"], 99.);
+        assert_eq!(
+            call(&app, "GET", "notifications", &owner, Value::Null, 200).await["total"],
+            0
+        );
+        let data:(i64,String,f64,i64,i64)=sqlx::query_as("SELECT (SELECT user_version FROM pragma_user_version),digest,cpu,json_extract(extra,'$.cpuSteal'),json_extract(settings,'$.privacy') FROM servers JOIN samples ON server=servers.id JOIN measurements USING(server,time) CROSS JOIN owner").fetch_one(&app.db).await.unwrap();
+        assert_eq!(data, (40, agent, 23., 2, 1));
+        app.db.close().await;
+    }
+    let backup = std::fs::read_dir(dir.path().join("backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let snapshot = rusqlite::Connection::open(backup).unwrap();
+    assert_eq!(
+        snapshot
+            .query_row::<i64, _, _>("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap(),
+        31
+    );
+    assert_eq!(
+        snapshot
+            .query_row::<i64, _, _>("SELECT acknowledged FROM events WHERE id=100", [], |r| r
+                .get(0))
+            .unwrap(),
+        1
+    );
+}

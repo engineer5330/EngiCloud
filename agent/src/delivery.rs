@@ -1,9 +1,10 @@
+mod services;
 use crate::{
     now,
     queue::{Packet, Queue},
 };
 use anyhow::{ensure, Context, Result};
-use engicloud_protocol::{Compatibility, MAX_BATCH, PROTOCOL};
+use engicloud_protocol::{Compatibility, MAX_BATCH, PROTOCOL, SERVICES_HEADER};
 use std::{
     io::Read,
     sync::{Arc, Mutex},
@@ -36,7 +37,7 @@ impl Core {
         Ok(())
     }
 
-    fn post(&self, endpoint: &str, packet: &Packet, replay_pending: bool) -> u16 {
+    fn post(&self, endpoint: &str, packet: &Packet, replay_pending: bool) -> (u16, Option<String>) {
         let mut request = self
             .client
             .post(&format!("{}/agent/{endpoint}", self.api))
@@ -46,9 +47,9 @@ impl Core {
             request = request.set("X-EngiCloud-Replay-Pending", "1");
         }
         match request.send_bytes(&packet.body) {
-            Ok(r) => r.status(),
-            Err(ureq::Error::Status(status, _)) => status,
-            Err(ureq::Error::Transport(_)) => 0,
+            Ok(r) => (r.status(), r.header(SERVICES_HEADER).map(str::to_owned)),
+            Err(ureq::Error::Status(status, _)) => (status, None),
+            Err(ureq::Error::Transport(_)) => (0, None),
         }
     }
 }
@@ -73,6 +74,7 @@ impl Backoff {
 }
 
 struct Outbox {
+    watch: services::Watch,
     queue: Queue,
     // A single replaceable slot. Previous samples survive in the outbox.
     latest: Option<Packet>,
@@ -84,6 +86,7 @@ impl Outbox {
     fn new(queue: Queue) -> Self {
         Self {
             queue,
+            watch: Default::default(),
             latest: None,
             before: 0,
         }
@@ -128,15 +131,29 @@ enum Action {
 
 type Shared = Arc<Mutex<Outbox>>;
 
-fn send(core: &Core, outbox: &Shared, packet: Packet, live: bool) -> Action {
+fn send(core: &Core, outbox: &Shared, mut packet: Packet, live: bool) -> Action {
+    let mut watch = if live {
+        let mut watch = std::mem::take(&mut outbox.lock().unwrap().watch);
+        watch.attach(&mut packet);
+        Some(watch)
+    } else {
+        None
+    };
     // Snapshot immediately before sending. Drop the lock before network I/O.
     let replay_pending = live && outbox.lock().unwrap().queue.has_before(packet.times[0]);
-    let status = core.post(
+    let (status, selection) = core.post(
         if live { "report" } else { "batch" },
         &packet,
         replay_pending,
     );
-    match outbox.lock().unwrap().complete(&packet, live, status) {
+    let mut out = outbox.lock().unwrap();
+    if let Some(mut watch) = watch.take() {
+        if status == 204 {
+            watch.select(selection.as_deref());
+        }
+        out.watch = watch;
+    }
+    match out.complete(&packet, live, status) {
         Ok(Action::Stop) => {
             eprintln!("Agent key revoked. Stopping.");
             std::process::exit(77)

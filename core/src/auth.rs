@@ -7,7 +7,7 @@ pub async fn configured(app: &App) -> sqlx::Result<bool> {
         .fetch_one(&app.db)
         .await
 }
-async fn valid(app: &App, key: &str) -> Result<bool> {
+pub(super) async fn valid(app: &App, key: &str) -> Result<bool> {
     Ok(
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE digest=? AND expires>?)")
             .bind(key)
@@ -200,6 +200,9 @@ pub async fn save(State(app): State<App>, Json(mut prefs): Json<Value>) -> Resul
         || prefs
             .get("setupProfiles")
             .is_some_and(|v| !setup::valid_templates(v))
+        || prefs
+            .get("delay")
+            .is_some_and(|v| v.as_u64().is_none_or(|n| n > 3600))
         || !(1..=3600).contains(&prefs["interval"].as_u64().unwrap_or_default())
         || ["cpu", "memory", "disk"]
             .iter()
@@ -208,6 +211,19 @@ pub async fn save(State(app): State<App>, Json(mut prefs): Json<Value>) -> Resul
         return Err(BAD);
     }
     incidents::settings(&prefs)?;
+    if prefs.get("overviewHidden").is_some_and(|x| {
+        x.as_array().is_none_or(|a| {
+            a.len() > 20 || a.iter().any(|k| k.as_str().is_none_or(|k| k.len() > 64))
+        })
+    }) {
+        return Err(BAD);
+    }
+    if prefs.get("overviewHidden").is_none() {
+        let existing = metrics::settings(&mut *app.db.acquire().await?).await?;
+        if let Some(hidden) = existing.get("overviewHidden") {
+            prefs["overviewHidden"] = hidden.clone()
+        }
+    }
     prefs.as_object_mut().ok_or(BAD)?.retain(|key, _| {
         matches!(
             key.as_str(),
@@ -228,6 +244,7 @@ pub async fn save(State(app): State<App>, Json(mut prefs): Json<Value>) -> Resul
                 | "memory"
                 | "disk"
                 | "thresholds"
+                | "overviewHidden"
                 | "user"
         )
     });
@@ -250,18 +267,21 @@ pub async fn live(State(app): State<App>, ws: WebSocketUpgrade) -> Response {
             };
             let key = digest(token.as_bytes());
             let mut changes = app.changes.subscribe();
+            let mut scopes = app.updates.subscribe();
+            let mut message = String::from("refresh");
             loop {
                 if !valid(&app, &key).await.unwrap_or(false) {
                     return;
                 }
-                if socket.send(Message::Text("refresh".into())).await.is_err() {
+                if socket.send(Message::Text(message.into())).await.is_err() {
                     return;
                 }
-                tokio::select! {
-                    _=changes.changed()=>{},
-                    _=tokio::time::sleep(Duration::from_secs(25))=>{},
+                message = tokio::select! {
+                    _=changes.changed()=>"metrics".into(),
+                    scope=scopes.recv()=>scope.unwrap_or_else(|_|"refresh".into()),
+                    _=tokio::time::sleep(Duration::from_secs(25))=>"ping".into(),
                     _=socket.recv()=>return,
-                }
+                };
             }
         })
 }

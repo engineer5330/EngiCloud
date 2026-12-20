@@ -1,13 +1,22 @@
 mod auth;
 mod availability;
+mod channels;
 mod counters;
 mod history;
 mod incidents;
 mod ingest;
+mod maintenance;
 mod metrics;
+mod monitors;
 mod nodes;
+mod notifications;
+mod outbound;
+mod reports;
+mod scheduler;
+mod services;
 mod setup;
 mod storage;
+mod vault;
 
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, Request, State},
@@ -82,6 +91,9 @@ fn header(h: &HeaderMap, name: &str) -> Result<String> {
 #[derive(Clone)]
 struct App {
     db: SqlitePool,
+    vault: Arc<vault::Vault>,
+    updates: tokio::sync::broadcast::Sender<String>,
+    rate: Arc<Mutex<(i64, u32)>>,
     health: Arc<storage::Health>,
     setup: PathBuf,
     login: Arc<Mutex<i64>>,
@@ -90,6 +102,9 @@ struct App {
     provision: setup::Manager,
 }
 impl App {
+    fn changed(&self, scope: &str, id: &str) {
+        let _ = self.updates.send(format!("{scope}:{id}"));
+    }
     fn notify(&self) {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
@@ -110,8 +125,8 @@ impl App {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&db)
             .await?;
-        anyhow::ensure!(version <= 31, "database requires a newer Core");
-        if version < 31
+        anyhow::ensure!(version <= 40, "database requires a newer Core");
+        if version < 40
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='servers')",
             )
@@ -127,13 +142,27 @@ impl App {
         incidents::migrate(&mut tx).await?;
         if version < 31 {
             history::prepare(&mut tx).await?;
-            sqlx::query("PRAGMA user_version=31")
+        }
+        if version < 40 {
+            for schema in [
+                include_str!("alerts.sql"),
+                include_str!("monitors/schema.sql"),
+                include_str!("services/schema.sql"),
+                include_str!("channels/telegram/schema.sql"),
+            ] {
+                sqlx::raw_sql(schema).execute(&mut *tx).await?;
+            }
+            sqlx::query("PRAGMA user_version=40")
                 .execute(&mut *tx)
                 .await?;
         }
+        let vault = Arc::new(vault::Vault::load(&dir, &mut tx, version < 40).await?);
         tx.commit().await?;
         let app = Self {
             db,
+            vault,
+            updates: tokio::sync::broadcast::channel(512).0,
+            rate: Default::default(),
             health,
             setup: dir.join("setup-code"),
             login: Default::default(),
@@ -154,13 +183,56 @@ impl App {
     }
 }
 
+async fn confirm(app: &App, h: &HeaderMap, current_password: String) -> Result<()> {
+    let _lock = auth::reauthenticate(app, zeroize::Zeroizing::new(current_password)).await?;
+    if !auth::valid(app, &header(h, "x-engicloud-session")?).await? {
+        return Err(DENIED);
+    }
+    Ok(())
+}
+
+async fn limit(State(app): State<App>, request: Request, next: Next) -> Result<Response> {
+    let mut rate = app.rate.lock().await;
+    if now() - rate.0 >= 1000 {
+        *rate = (now(), 0)
+    }
+    rate.1 += 1;
+    if rate.1 > 120 {
+        return Err(SLOW);
+    }
+    drop(rate);
+    let mut response = next.run(request).await;
+    // Axum's JSON rejections may contain the offending input value.
+    if response.status().is_client_error() {
+        response = response.status().into_response();
+    }
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
 fn router(app: App) -> Router {
+    let monitoring = monitors::routes()
+        .merge(services::routes())
+        .merge(maintenance::routes())
+        .merge(notifications::routes())
+        .merge(channels::routes())
+        .merge(reports::routes())
+        .route("/incidents/stats", get(incidents::stats))
+        .route(
+            "/incidents/{id}/timeline",
+            get(incidents::timeline).post(incidents::comment),
+        )
+        .route_layer(middleware::from_fn_with_state(app.clone(), limit));
     let owner = Router::new()
         .route("/logout", post(auth::logout))
         .route("/password", put(auth::password))
         .route("/settings", put(auth::save))
         .route("/enrollments", post(nodes::invite))
         .merge(setup::routes())
+        .merge(monitoring)
         .route("/servers/{id}", put(nodes::update).delete(nodes::remove))
         .route("/diagnostics", get(storage::diagnostics))
         .route("/availability", get(availability::get))
@@ -178,6 +250,7 @@ fn router(app: App) -> Router {
         .route_layer(middleware::from_fn_with_state(app.clone(), ingest::observe));
     let api = owner
         .merge(agent)
+        .merge(monitors::public_routes())
         .route("/agent/protocol", get(ingest::protocol))
         .route("/session", get(auth::session))
         .route("/login", post(auth::login))
@@ -218,34 +291,16 @@ async fn main() -> anyhow::Result<()> {
     setup::recover(&app).await?;
     let addr = env::var("ENGICLOUD_BIND").unwrap_or_else(|_| "0.0.0.0:8081".into());
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tokio::spawn(storage::schedule(app.clone()));
-    let pool = app.db.clone();
-    tokio::spawn(async move {
-        loop {
-            let wait = match history::aggregate(&pool, now()).await {
-                Ok(true) => Duration::from_millis(20),
-                Ok(false) => Duration::from_secs(5),
-                Err(_) => {
-                    eprintln!("History aggregation failed");
-                    Duration::from_secs(30)
-                }
-            };
-            tokio::time::sleep(wait).await;
-        }
-    });
-    let worker = app.clone();
-    tokio::spawn(async move {
-        let mut ticks = 0;
-        loop {
-            if let Err(e) = nodes::sweep(&worker, ticks == 0).await {
-                eprintln!("cleanup: {e:?}")
-            }
-            worker.provision.expire().await;
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            ticks = (ticks + 1) % 720;
-        }
-    });
-    axum::serve(listener, router(app)).await?;
+    let mut workers = scheduler::start(&app).await?;
+    axum::serve(listener, router(app))
+        .with_graceful_shutdown(async {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("SIGTERM");
+            tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
+        })
+        .await?;
+    workers.shutdown().await;
     Ok(())
 }
 

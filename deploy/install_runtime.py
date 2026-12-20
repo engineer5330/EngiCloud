@@ -10,6 +10,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -21,7 +22,8 @@ BASE = ROOT / 'runtime'
 CONFIGS = ('compose.yaml', 'Caddyfile')
 FILES = {'engicloud-core', 'downloads/install.sh', 'downloads/engicloud-agent-x86_64',
          'downloads/engicloud-agent-aarch64', 'revision.txt', *CONFIGS}
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 40
+MAX_RUNTIME_BYTES = 40 * 1024 * 1024
 DEFAULT_MIGRATION_WAIT = 3600
 
 
@@ -29,6 +31,19 @@ def migration_timeout(value):
     if not re.fullmatch(r'[0-9]{2,4}', value) or not 30 <= int(value) <= 7200:
         raise SystemExit('ENGICLOUD_MIGRATION_TIMEOUT_SECONDS must be between 30 and 7200')
     return int(value)
+
+
+def verify_key(db, path):
+    # A SQLite snapshot alone is insufficient for a schema 40 restart.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as key:
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or stat.S_IMODE(meta.st_mode) != 0o600
+                or meta.st_size != 32 or meta.st_nlink != 1):
+            raise ValueError('Invalid instance.key format or permissions')
+        fingerprint = hashlib.sha256(key.read(32)).hexdigest()
+    if db.execute('SELECT fingerprint FROM instance_key LIMIT 2').fetchall() != [(fingerprint,)]:
+        raise ValueError('Instance key does not match this database')
 
 
 def database_version(path):
@@ -39,8 +54,14 @@ def database_version(path):
         version, = db.execute('PRAGMA user_version').fetchone()
         if version > SCHEMA_VERSION:
             raise ValueError('Database requires a newer Core')
+        if version not in (0, 31, SCHEMA_VERSION):
+            raise ValueError('Unknown database version')
+        if version == SCHEMA_VERSION:
+            verify_key(db, path.with_name('instance.key'))
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='servers'").fetchone():
             return version
+        if version:
+            raise ValueError('Incomplete database')
         return None
 
 
@@ -51,8 +72,10 @@ def can_restart(release, path):
         return False
     try:
         version = database_version(path)
-        return version == 0 or (version == SCHEMA_VERSION and
-                                (release / 'schema-version').read_text() == str(version))
+        marker = release / 'schema-version'
+        if version == 0:
+            return not marker.exists()
+        return version is not None and marker.read_text() == str(version)
     except (OSError, ValueError, sqlite3.Error):
         return False
 
@@ -73,7 +96,7 @@ def unpack(stream, stage, revision):
     with tarfile.open(fileobj=stream, mode='r|gz') as archive:
         for entry in archive:
             total += entry.size
-            if not entry.isfile() or entry.name not in FILES or total > 40 * 1024 * 1024:
+            if not entry.isfile() or entry.name not in FILES or total > MAX_RUNTIME_BYTES:
                 raise ValueError('Unexpected runtime archive entry')
             file = stage / entry.name
             file.parent.mkdir(exist_ok=True)
@@ -94,8 +117,11 @@ def link(name, release):
 
 def host_addresses():
     interfaces = json.loads(subprocess.check_output(['ip', '-j', 'address', 'show']))
-    return sorted({str(ipaddress.ip_address(addr['local'])) for interface in interfaces
-                   for addr in interface['addr_info'] if 'local' in addr})
+    addresses = {str(ipaddress.ip_address(addr['local'])) for interface in interfaces
+                 for addr in interface['addr_info'] if 'local' in addr}
+    if not addresses:
+        raise ValueError('Cannot determine deployment host addresses')
+    return sorted(addresses)
 
 
 def worker_ready():
@@ -146,8 +172,8 @@ def deploy(revision, migration_wait=DEFAULT_MIGRATION_WAIT):
     ipc = ROOT / 'ssh-ipc'
     ipc.mkdir(mode=0o700, exist_ok=True)
     ipc.chmod(0o700)
-    # The SSH container only sees its own bridge. Also exclude addresses
-    # assigned to the deployment host, including its public interfaces.
+    # Both containers need to exclude the host's public interfaces, which
+    # are not visible on their isolated Docker bridges.
     with tempfile.NamedTemporaryFile('w', dir=ipc, delete=False) as out:
         out.write(','.join(host_addresses()))
     Path(out.name).replace(ipc / 'host-addresses')
@@ -157,6 +183,8 @@ def deploy(revision, migration_wait=DEFAULT_MIGRATION_WAIT):
     previous = {name: (ROOT / name).read_bytes() for name in CONFIGS}
     database = private / 'core.sqlite3'
     version = database_version(database)
+    if existing and version is None:
+        raise ValueError('Existing runtime has no usable database')
     if version is None or version == SCHEMA_VERSION:
         migration_wait = 0
     with tempfile.TemporaryDirectory(dir=ROOT) as incoming:

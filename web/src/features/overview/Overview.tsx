@@ -13,7 +13,8 @@ import { useT } from '@/locales'
 import { useHistory, useRows, useMetrics, refresh } from '@/hooks/data'
 import { aggregate, summarize, total } from '@/utils/metrics'
 import { dateTime, number, percent, bytes } from '@/utils/format'
-import { usePreferences } from '@/stores/preferences'
+import { Health, Visibility, Recent, Response } from './Availability'
+import { useSetting, usePreferences } from '@/stores/preferences'
 import { Spark } from '@/components/charts/Spark'
 import { NetworkChart } from '@/components/charts/Chart'
 import { IconButton, Skeleton, Tip } from '@/components/ui'
@@ -170,6 +171,9 @@ function Updated() {
   )
 }
 export default function Overview() {
+  const hidden = useSetting('overviewHidden')
+  const recent = !hidden.includes('recent'),
+    response = !hidden.includes('response')
   const t = useT()
   return (
     <div className="overview">
@@ -177,12 +181,20 @@ export default function Overview() {
         <h1>{t('Overview')}</h1>
         <div className="row">
           <Updated />
+          <Visibility />
           <AddButton />
         </div>
       </div>
-      <Summary />
-      <Network />
-      <ServerList />
+      <Health />
+      {!hidden.includes('summary') && <Summary />}
+      {!hidden.includes('network') && <Network />}
+      {!hidden.includes('servers') && <ServerList />}
+      {(recent || response) && (
+        <div className={recent && response ? 'two-col' : 'stack'}>
+          {recent && <Recent />}
+          {response && <Response />}
+        </div>
+      )}
     </div>
   )
 }

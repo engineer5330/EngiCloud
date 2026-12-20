@@ -1,3 +1,9 @@
+import { isActive } from '@/utils/schedule'
+import { unitSimulation } from './services'
+import { monitorSimulation, stats } from './monitors'
+import { mockNotifications } from './notifications'
+import type { TimelineEntry } from '@/types'
+import type { Maintenance } from '../api/maintenance'
 import { panelVersion } from '../version'
 import { detailedSeries, detailedSnapshot, dailyTraffic } from './details'
 import { availability } from '@/features/incidents/availability'
@@ -43,6 +49,37 @@ export function createMock(): Services {
       /* Memory-only session. */
     }
   }
+  const comments = new Map<string, TimelineEntry[]>()
+  let sequence = 0
+  let windows: Maintenance[] = [
+    {
+      id: 'demo',
+      name: 'Edge upgrade',
+      description: '',
+      servers: ['jp-01'],
+      services: [],
+      monitors: [],
+      tags: [],
+      start: now - 3600000,
+      end: now + 3600000,
+      timezone: 'UTC',
+      repeat: 'once',
+      suppress: true,
+      exclude: true,
+      active: true,
+    },
+  ]
+  const active = (window: Maintenance) => isActive(window, Date.now())
+  const units = unitSimulation(now, (id) => !!get(id).offlineAt)
+  const monitors = monitorSimulation(
+    now,
+    (m) =>
+      windows.some(
+        (w) =>
+          active(w) && (w.monitors.includes(m.id) || w.tags.some((tag) => m.config.tags.includes(tag))),
+      ),
+    () => db.events,
+  )
   const started = now
   save({
     monitoring: db.monitoring ?? db.events.filter((e) => e.type === 'offline'),
@@ -121,18 +158,28 @@ export function createMock(): Services {
   }
   function displayServer(server: Server): Server {
     const setupMaintenance = db.jobs?.some((j) => running(j) && j.plan.serverId === server.id) ?? false
+    const scheduledMaintenance = windows.some(
+      (w) =>
+        active(w) && (w.servers.includes(server.id) || server.tags.some((tag) => w.tags.includes(tag))),
+    )
     const status =
-      server.maintenance || setupMaintenance
+      server.maintenance || setupMaintenance || scheduledMaintenance
         ? 'maintenance'
         : server.offlineAt
           ? 'offline'
-          : db.events.some((e) => e.serverId === server.id && e.status !== 'resolved')
-            ? 'warning'
-            : 'online'
+          : db.events.some(
+                (e) => e.serverId === server.id && e.severity === 'critical' && e.status !== 'resolved',
+              )
+            ? 'critical'
+            : db.events.some((e) => e.serverId === server.id && e.status !== 'resolved')
+              ? 'warning'
+              : 'online'
     const reasons = db.events.filter((e) => e.serverId === server.id && e.status !== 'resolved')
     return {
       ...server,
       setupMaintenance,
+      scheduledMaintenance,
+      serviceSummary: units.summary(server.id),
       status,
       reasons,
       lastReportAt: server.offlineAt ?? now,
@@ -141,12 +188,32 @@ export function createMock(): Services {
     }
   }
   return {
+    monitors,
+    units: units.api,
+    notifications: mockNotifications(
+      () => db.events,
+      () => db.servers,
+      () => db.settings.locale,
+      () => db.settings.telegram,
+    ),
+    maintenance: {
+      async list() {
+        return windows.map((w) => ({ ...w, active: active(w) }))
+      },
+      async save(input, id = 'window-' + ++sequence) {
+        windows = [{ ...input, id, active: false }, ...windows.filter((w) => w.id !== id)]
+        return { id }
+      },
+      async remove(id) {
+        windows = windows.filter((w) => w.id !== id)
+      },
+    },
     setup: setupSimulation(
       () => db,
       (jobs) => {
         const active = new Set(jobs.filter(running).map((j) => j.plan.serverId))
         const events = db.events.map((e): Incident =>
-          active.has(e.serverId) && e.status !== 'resolved'
+          active.has(e.serverId) && e.source !== 'service' && e.status !== 'resolved'
             ? { ...e, status: 'resolved', ended: Date.now() }
             : e,
         )
@@ -242,6 +309,34 @@ export function createMock(): Services {
       },
     },
     incidents: {
+      async stats() {
+        return stats(db.events)
+      },
+      async timeline(id) {
+        const event = db.events.find((e) => e.id === id)
+        if (!event) return []
+        const entries: TimelineEntry[] = [
+          { time: event.started, kind: 'opened', detail: '' },
+          ...(comments.get(id) ?? []),
+        ]
+        if (event.monitorId) {
+          entries.push(
+            { time: event.started - 180000, kind: 'lastSuccess', detail: '' },
+            { time: event.started - 120000, kind: 'failure', detail: event.resource ?? '' },
+            { time: event.started + 1000, kind: 'queued', detail: '' },
+          )
+        }
+        if (event.acknowledgedAt)
+          entries.push({ time: event.acknowledgedAt, kind: 'acknowledged', detail: '' })
+        if (event.ended) entries.push({ time: event.ended, kind: 'resolved', detail: '' })
+        return entries.sort((a, b) => a.time - b.time)
+      },
+      async comment(id, comment) {
+        comments.set(id, [
+          ...(comments.get(id) ?? []),
+          { time: Date.now(), kind: 'comment', detail: comment },
+        ])
+      },
       async availability(id, days = 30) {
         return availability(
           db.monitoring ?? [],
@@ -256,6 +351,8 @@ export function createMock(): Services {
         const all = db.events.filter(
           (e) =>
             (!f.id || f.id === e.id) &&
+            (!f.monitor || f.monitor === e.monitorId) &&
+            (!f.source || f.source === (e.source ?? 'server')) &&
             (!f.server || f.server === e.serverId) &&
             (!f.type || f.type === e.type) &&
             (!f.status || f.status === e.status) &&
@@ -264,7 +361,10 @@ export function createMock(): Services {
             (f.until == null || e.started < f.until) &&
             (!q ||
               f.types?.split(',').includes(e.type) ||
-              [get(e.serverId).name, e.type, e.resource].join(' ').toLowerCase().includes(q)),
+              [e.serverId ? get(e.serverId).name : e.label, e.type, e.resource]
+                .join(' ')
+                .toLowerCase()
+                .includes(q)),
         )
         return { items: all.slice((f.page - 1) * f.limit, f.page * f.limit), total: all.length }
       },
@@ -274,7 +374,9 @@ export function createMock(): Services {
       async acknowledge(id) {
         save({
           events: db.events.map((e) =>
-            e.id === id && e.status === 'active' ? { ...e, status: 'acknowledged' } : e,
+            e.id === id && e.status === 'active'
+              ? { ...e, status: 'acknowledged', acknowledgedAt: Date.now() }
+              : e,
           ),
         })
       },

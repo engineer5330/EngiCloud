@@ -179,3 +179,8 @@ pub async fn traffic(State(app): State<App>, Path(id): Path<String>) -> Result<J
     );
     Ok(Json(out))
 }
+
+pub fn cycle_end(prefs: &Value, at: i64, day: u32) -> i64 {
+    let calendar = Calendar::new(prefs, at, day);
+    calendar.midnight(calendar.start + Months::new(1))
+}

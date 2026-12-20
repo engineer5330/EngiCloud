@@ -1,23 +1,18 @@
+import { changed } from './monitoring'
 import { setConnection } from '@/stores/connection'
 import { useEffect } from 'react'
-import { QueryClient, useQuery } from '@tanstack/react-query'
+import { client } from './client'
+import { useQuery } from '@tanstack/react-query'
 import { services as api, isLive } from '@/services/api'
 import type { Range, Row } from '@/types'
 import { useSetting } from '@/stores/preferences'
 import { running, type SetupJob } from '@/services/api/setup'
 
-export const client = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: Infinity,
-      retry: 1,
-      gcTime: 120000,
-      throwOnError: (_error, query) => query.state.data === undefined,
-    },
-  },
-})
+export { client }
 export const useServers = () => useQuery({ queryKey: ['servers'], queryFn: api.servers.list })
 export const useIncidents = () => useQuery({ queryKey: ['events'], queryFn: api.incidents.list })
+export const useIncidentStats = () =>
+  useQuery({ queryKey: ['events', 'stats'], queryFn: api.incidents.stats, throwOnError: false })
 export const useMetrics = () =>
   useQuery({ queryKey: ['metrics', 'current'], queryFn: api.metrics.current })
 export function useHistory(range: Range, id?: string, enabled = true, end?: number, resource?: string) {
@@ -78,7 +73,10 @@ export const tick = () =>
     isLive
       ? {
           type: 'active',
-          predicate: (query) => !['setup', 'diagnostics'].includes(String(query.queryKey[0])),
+          predicate: (query) =>
+            !['setup', 'diagnostics', 'monitors', 'maintenance', 'notifications'].includes(
+              String(query.queryKey[0]),
+            ),
         }
       : { predicate: (query) => ['servers', 'metrics', 'events'].includes(String(query.queryKey[0])) },
   )
@@ -89,5 +87,5 @@ export function useStream() {
   // In API mode the worker owns the job. Poll its history independently so
   // high-frequency metrics never refetch the entire list on every tick.
   useSetup(undefined, !isLive)
-  useEffect(() => api.metrics.subscribe(interval, tick, setConnection), [interval, zone])
+  useEffect(() => api.metrics.subscribe(interval, tick, setConnection, changed), [interval, zone])
 }

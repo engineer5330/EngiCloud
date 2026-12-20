@@ -1,3 +1,6 @@
+mod services;
+pub use services::*;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -73,6 +76,8 @@ pub struct System {
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<Vec<ServiceSample>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampled_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_id: Option<String>,
@@ -128,7 +133,11 @@ impl Drive {
 
 impl Report {
     pub fn valid(&self) -> bool {
-        self.cores > 0
+        self.services.as_ref().is_none_or(|items| {
+            self.protocol == Some(PROTOCOL)
+                && valid_units(items.iter().map(|item| item.unit.as_str()))
+                && items.iter().all(ServiceSample::valid)
+        }) && self.cores > 0
             && self.ram.is_finite()
             && self.ram > 0.0
             && nonnegative(self.capacity)

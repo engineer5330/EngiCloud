@@ -105,7 +105,10 @@ test('server sort and combined filters survive reload, privacy excludes IP searc
   await button(page, 'Clear filters').click()
   await expect(rows).toHaveCount(8)
   await expect(rows.first()).toContainText('US-01')
-  await expect(page.locator('.server-reason')).toHaveText('CPU 94%')
+  await expect(rows.filter({ hasText: 'NL-01' }).locator('.server-reason')).toHaveText('CPU 94%')
+  await expect(rows.filter({ hasText: 'DE-01' }).locator('.server-reason')).toContainText(
+    'nginx.service',
+  )
   await expect(rows.filter({ hasText: 'RU-01' })).toContainText('No agent reports')
 })
 

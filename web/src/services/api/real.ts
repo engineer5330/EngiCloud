@@ -1,3 +1,7 @@
+import { monitorApi } from './monitors'
+import { maintenanceApi } from './maintenance'
+import { unitApi } from './services'
+import { notificationApi } from './notifications'
 import { connectionStatus } from './connection'
 import type {
   Series,
@@ -6,6 +10,8 @@ import type {
   Snapshot,
   TrafficReport,
   Incident,
+  IncidentStats,
+  TimelineEntry,
   Availability,
   Diagnostics,
 } from '@/types'
@@ -67,7 +73,7 @@ export function createApi(api: string): Services {
       throw new Error(response.status === 404 ? 'disabled' : 'internal')
     }
     if (!response.ok) throw new Error(String(response.status))
-    return response.status === 204 ? (undefined as T) : response.json()
+    return response.status === 204 || response.status === 202 ? (undefined as T) : response.json()
   }
   function state() {
     return (reading ??= request<State>('/state')
@@ -87,6 +93,10 @@ export function createApi(api: string): Services {
       }))
   }
   return {
+    monitors: monitorApi(request),
+    units: unitApi(request),
+    maintenance: maintenanceApi(request),
+    notifications: notificationApi(request),
     setup: {
       async list(server) {
         try {
@@ -142,7 +152,7 @@ export function createApi(api: string): Services {
       traffic(id) {
         return request<TrafficReport>('/traffic/' + encodeURIComponent(id))
       },
-      subscribe(interval, onUpdate, onStatus) {
+      subscribe(interval, onUpdate, onStatus, onChange) {
         const url = new URL(api + '/live', location.href)
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
         let socket: WebSocket | undefined
@@ -182,11 +192,21 @@ export function createApi(api: string): Services {
             socket = ws
             heartbeat = Date.now()
             ws.onopen = () => ws.send(key)
-            ws.onmessage = () => {
+            ws.onmessage = ({ data }) => {
               const first = !ready
               heartbeat = Date.now()
               ready = true
               attempt = 0
+              const [topic, id] = typeof data === 'string' ? data.split(':') : []
+              if (data === 'refresh' && !first) onChange?.('refresh', '')
+              else if (first && last > 0) onChange?.('refresh', '')
+              else if (
+                topic === 'monitors' ||
+                topic === 'notifications' ||
+                topic === 'maintenance' ||
+                topic === 'incidents'
+              )
+                onChange?.(topic, id ?? '')
               if (first || heartbeat - last >= interval * 1000 - 150) refresh()
               status()
             }
@@ -226,6 +246,10 @@ export function createApi(api: string): Services {
       },
     },
     incidents: {
+      stats: () => request<IncidentStats>('/incidents/stats'),
+      timeline: (id) => request<TimelineEntry[]>('/incidents/' + encodeURIComponent(id) + '/timeline'),
+      comment: (id, comment) =>
+        request('/incidents/' + encodeURIComponent(id) + '/timeline', 'POST', { comment }),
       availability: (id, days = 30) =>
         request<Availability>(
           '/availability?' + new URLSearchParams({ days: String(days), ...(id ? { id } : {}) }),

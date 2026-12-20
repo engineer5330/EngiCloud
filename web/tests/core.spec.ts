@@ -305,6 +305,97 @@ test('local Core setup, one-time enrollment and server details', async ({ page, 
     await expect(pair(page, 'Размер базы')).toContainText('WAL')
     await expect(pair(page, 'База данных')).toHaveText('Подключено')
   })
+  await test.step('Configure services on a legacy agent, receive a local heartbeat and schedule maintenance', async () => {
+    await page.goto(server)
+    await tab(page, 'Службы').click()
+    await expect(
+      page.getByText('Обновите агент Linux для сбора данных о службах.').first(),
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Выбрать службы' }).click()
+    await dialog.getByRole('button', { name: 'nginx', exact: true }).click()
+    await save(page)
+    await expect(page.getByRole('heading', { name: 'nginx.service' })).toBeVisible()
+    await page.goto(local + '/monitors')
+    await page.getByRole('button', { name: 'Создать монитор' }).click()
+    await dialog.getByLabel('Название', { exact: true }).fill('job-local')
+    await dialog.getByRole('combobox', { name: 'Тип', exact: true }).selectOption('heartbeat')
+    for (let i = 0; i < 2; i++) await dialog.getByRole('button', { name: 'Продолжить' }).click()
+    const created = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url() === local + '/api/v1/monitors',
+    )
+    await dialog.getByRole('button', { name: 'Создать монитор' }).click()
+    const { secret: oneTime } = await (await created).json()
+    await expect(dialog.getByRole('button', { name: 'Копировать секрет' })).toBeVisible()
+    expect(/^[0-9a-f]{64}$/.test(oneTime)).toBe(true)
+    await dialog.getByRole('button', { name: 'Готово' }).click()
+    await expect(page.getByRole('heading', { name: 'job-local' })).toBeVisible()
+    const monitorId = new URL(page.url()).pathname.split('/').at(-1)
+    const signal = await request.post(local + '/api/v1/heartbeats/' + monitorId, {
+      headers: { Authorization: 'Bearer ' + oneTime },
+    })
+    expect(signal.status()).toBe(204)
+    await expect(page.locator('.monitoring .title-row .badge').first()).toContainText('Доступно')
+    expect(
+      (
+        await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href]))
+      ).includes(oneTime),
+    ).toBe(false)
+    await page.goto(local + '/maintenance')
+    await page.getByRole('button', { name: 'Запланировать обслуживание' }).click()
+    await dialog.getByLabel('Название', { exact: true }).fill('Window')
+    await dialog
+      .getByRole('combobox', { name: 'Мониторы', exact: true })
+      .selectOption({ label: 'job-local' })
+    await dialog.getByRole('button', { name: 'Создать', exact: true }).click()
+    await expect(page.locator('article').filter({ hasText: 'Window' }).locator('.badge')).toBeVisible()
+    await page.goto(local + '/monitors')
+    await expect(
+      page.locator('.monitor-table tbody tr').filter({ hasText: 'job-local' }).locator('.badge'),
+    ).toContainText('Обслуживание')
+    await page.screenshot({ path: info.outputPath('monitors-core.png') })
+  })
+  await test.step('Create, edit and remove a disabled webhook without exposing its secret', async () => {
+    const secret = randomBytes(24).toString('hex')
+    const destination = 'https://alerts.example.test/disabled'
+    const channels = local + '/api/v1/notifications/channels'
+    const owner = dialog.locator('[name=currentPassword]')
+    const name = dialog.getByLabel('Название', { exact: true })
+    const enabled = dialog.getByRole('switch', { name: 'Включено' })
+    const card = page.locator('main article').filter({ hasText: 'QA webhook' })
+    const send = card.getByRole('button', { name: 'Тестовое уведомление' })
+    await page.goto(local + '/notifications?section=channels')
+    await page.getByRole('button', { name: 'Вебхук', exact: true }).click()
+    await enabled.click()
+    await expect(enabled).toHaveAttribute('aria-checked', 'false')
+    await name.fill('QA webhook')
+    await dialog.locator('[name=url]').fill(destination)
+    await dialog.locator('[name=secret]').fill(secret)
+    await owner.fill(replacement)
+    await save(page)
+    await expect(send).toBeDisabled()
+    const reload = page.waitForResponse((r) => r.request().method() === 'GET' && r.url() === channels)
+    await page.reload()
+    const result = await (await reload).text()
+    await expect(card).toContainText('••••••••')
+    await expect(send).toBeDisabled()
+    const visible = await page.evaluate(() =>
+      JSON.stringify([localStorage, sessionStorage, location.href, document.body.innerText]),
+    )
+    expect([secret, destination, replacement].some((s) => (result + visible).includes(s))).toBe(false)
+    await card.getByRole('button', { name: 'Настройки' }).click()
+    await expect(enabled).toHaveAttribute('aria-checked', 'false')
+    for (const field of ['url', 'secret'])
+      expect((await dialog.locator('[name=' + field + ']').inputValue()) === '').toBe(true)
+    await name.fill('QA webhook revised')
+    await owner.fill(replacement)
+    await save(page)
+    await expect(card).toContainText('QA webhook revised')
+    await expect(send).toBeDisabled()
+    await card.getByRole('button', { name: 'Удалить канал' }).click()
+    await owner.fill(replacement)
+    await dialog.getByRole('button', { name: 'Удалить', exact: true }).click()
+    await expect(card).toHaveCount(0)
+  })
   await test.step('Keep the last good readings until both WebSocket and REST recover', async () => {
     await connectionRecovery(page, server)
   })
