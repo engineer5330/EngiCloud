@@ -1,7 +1,13 @@
 mod auth;
+mod availability;
+mod counters;
+mod history;
+mod incidents;
+mod ingest;
 mod metrics;
 mod nodes;
 mod setup;
+mod storage;
 
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, Request, State},
@@ -76,6 +82,7 @@ fn header(h: &HeaderMap, name: &str) -> Result<String> {
 #[derive(Clone)]
 struct App {
     db: SqlitePool,
+    health: Arc<storage::Health>,
     setup: PathBuf,
     login: Arc<Mutex<i64>>,
     changes: watch::Sender<u64>,
@@ -99,11 +106,35 @@ impl App {
             .max_connections(2)
             .connect_with(opts)
             .await?;
-        sqlx::raw_sql(include_str!("schema.sql"))
-            .execute(&db)
+        let health = Arc::new(storage::Health::new()?);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&db)
             .await?;
+        anyhow::ensure!(version <= 31, "database requires a newer Core");
+        if version < 31
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='servers')",
+            )
+            .fetch_one(&db)
+            .await?
+        {
+            storage::protect_upgrade(dir.clone(), &health).await?;
+        }
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut *tx)
+            .await?;
+        incidents::migrate(&mut tx).await?;
+        if version < 31 {
+            history::prepare(&mut tx).await?;
+            sqlx::query("PRAGMA user_version=31")
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         let app = Self {
             db,
+            health,
             setup: dir.join("setup-code"),
             login: Default::default(),
             changes: watch::channel(0).0,
@@ -131,19 +162,27 @@ fn router(app: App) -> Router {
         .route("/enrollments", post(nodes::invite))
         .merge(setup::routes())
         .route("/servers/{id}", put(nodes::update).delete(nodes::remove))
+        .route("/diagnostics", get(storage::diagnostics))
+        .route("/availability", get(availability::get))
+        .route("/incidents", get(incidents::list))
         .route("/state", get(nodes::state))
-        .route("/history", get(metrics::history))
+        .route("/history", get(history::history))
         .route("/traffic/{id}", get(metrics::traffic))
         .route("/events", get(nodes::events))
         .route("/events/{id}", put(nodes::ack))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::guard));
+    let agent = Router::new()
+        .route("/agent/enroll", post(nodes::enroll))
+        .route("/agent/report", post(ingest::report))
+        .route("/agent/batch", post(ingest::batch))
+        .route_layer(middleware::from_fn_with_state(app.clone(), ingest::observe));
     let api = owner
+        .merge(agent)
+        .route("/agent/protocol", get(ingest::protocol))
         .route("/session", get(auth::session))
         .route("/login", post(auth::login))
         .route("/live", get(auth::live))
-        .route("/agent/enroll", post(nodes::enroll))
-        .route("/agent/report", post(nodes::report))
-        .layer(DefaultBodyLimit::max(128 * 1024))
+        .layer(DefaultBodyLimit::max(engicloud_protocol::BODY_LIMIT))
         .with_state(app);
     Router::new().nest("/api/v1", api)
 }
@@ -179,6 +218,21 @@ async fn main() -> anyhow::Result<()> {
     setup::recover(&app).await?;
     let addr = env::var("ENGICLOUD_BIND").unwrap_or_else(|_| "0.0.0.0:8081".into());
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    tokio::spawn(storage::schedule(app.clone()));
+    let pool = app.db.clone();
+    tokio::spawn(async move {
+        loop {
+            let wait = match history::aggregate(&pool, now()).await {
+                Ok(true) => Duration::from_millis(20),
+                Ok(false) => Duration::from_secs(5),
+                Err(_) => {
+                    eprintln!("History aggregation failed");
+                    Duration::from_secs(30)
+                }
+            };
+            tokio::time::sleep(wait).await;
+        }
+    });
     let worker = app.clone();
     tokio::spawn(async move {
         let mut ticks = 0;

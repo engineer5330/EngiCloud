@@ -1,3 +1,6 @@
+import { create } from 'zustand'
+import { persist, createJSONStorage } from 'zustand/middleware'
+import { reason } from '@/features/incidents/events'
 import { useState, useSyncExternalStore } from 'react'
 import { SetupHistory } from '@/features/setup/Report'
 import { Link, useNavigate } from '@tanstack/react-router'
@@ -20,7 +23,7 @@ import {
   ExternalLink,
 } from 'lucide-react'
 import { useRows, useHistory, useServers } from '@/hooks/data'
-import { update, useSetting } from '@/stores/preferences'
+import { update, useSetting, usePreferences } from '@/stores/preferences'
 import { addServer, openDialog } from '@/stores/dialogs'
 import { Button } from '@/components/ui/button'
 import {
@@ -133,6 +136,18 @@ function Identity({ server: s }: { server: Server }) {
     </div>
   )
 }
+function Reason({ server }: { server: Server }) {
+  const t = useT()
+  if (!server.reasons?.length || !['warning', 'critical'].includes(server.status)) return null
+  const event = server.reasons.find((e) => e.severity === 'critical') ?? server.reasons[0]
+  const detail = server.reasons.map((e) => reason(e, t)).join(' · ')
+  return (
+    <small className={'server-reason ' + server.status} title={detail}>
+      {reason(event, t)}
+      {server.reasons.length > 1 ? ' +' + (server.reasons.length - 1) : ''}
+    </small>
+  )
+}
 function Resources({ row, points, grid }: { row: Row; points?: Sample[]; grid: boolean }) {
   const { metric: m, server: s } = row,
     t = useT(),
@@ -173,6 +188,7 @@ function Resources({ row, points, grid }: { row: Row; points?: Sample[]; grid: b
           <StatusBadge status={s.status} />
           <ServerMenu server={s} />
         </div>
+        <Reason server={s} />
         <div className="row muted text-xs">
           {location}
           <span className="ml-auto mono">{uptime}</span>
@@ -209,6 +225,7 @@ function Resources({ row, points, grid }: { row: Row; points?: Sample[]; grid: b
       </td>
       <td>
         <StatusBadge status={s.status} />
+        <Reason server={s} />
       </td>
       <td>{location}</td>
       <td>{meter('cpu')}</td>
@@ -287,14 +304,33 @@ function useMedia(condition: string) {
   )
 }
 
+// Address fragments must never persist after IP masking or a page reload.
+const addressQuery = (query: string) => /(?:\d{1,3}\.)|:/.test(query)
+const useListState = create<{ filters: Filters; sort: Sort | null }>()(
+  persist(() => ({ filters: clearFilters, sort: null as Sort | null }), {
+    name: 'engicloud:list',
+    storage: createJSONStorage(() => sessionStorage),
+    partialize: ({ filters, sort }) => ({
+      sort,
+      filters: addressQuery(filters.query) ? { ...filters, query: '' } : filters,
+    }),
+  }),
+)
+usePreferences.subscribe(({ settings }, old) => {
+  if (settings.privacy && !old.settings.privacy) {
+    const { filters } = useListState.getState()
+    if (addressQuery(filters.query)) useListState.setState({ filters: { ...filters, query: '' } })
+  }
+})
 export function ServerList({ page = false }: { page?: boolean }) {
   const t = useT(),
     privacy = useSetting('privacy'),
     view = useSetting('view')
   const { rows, loading } = useRows()
-  const [filters, set] = useState(clearFilters),
-    [shown, show] = useState(false),
-    [sort, order] = useState<Sort | null>(null)
+  const { filters, sort } = useListState()
+  const set = (filters: Filters) => useListState.setState({ filters })
+  const order = (sort: Sort) => useListState.setState({ sort })
+  const [shown, show] = useState(false)
   const small = useMedia('(max-width: 1099px)'),
     wide = useMedia('(min-width: 1540px)'),
     grid = small || view === 'grid'

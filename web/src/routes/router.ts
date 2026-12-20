@@ -26,6 +26,14 @@ const servers = createRoute({ getParentRoute: parent, path: 'servers', component
 const details = createRoute({
   getParentRoute: parent,
   path: 'servers/$id',
+  validateSearch: (q): { at?: number; metric?: string; resource?: string } => ({
+    at:
+      typeof q.at === 'number' && Number.isSafeInteger(q.at) && q.at > 0 && q.at <= Date.now()
+        ? q.at
+        : undefined,
+    metric: typeof q.metric === 'string' ? q.metric : undefined,
+    resource: typeof q.resource === 'string' ? q.resource : undefined,
+  }),
   component: lazyRouteComponent(() => import('@/features/servers/Details')),
 })
 const incidents = createRoute({

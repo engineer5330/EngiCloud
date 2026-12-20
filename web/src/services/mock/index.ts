@@ -1,3 +1,6 @@
+import { panelVersion } from '../version'
+import { detailedSeries, detailedSnapshot, dailyTraffic } from './details'
+import { availability } from '@/features/incidents/availability'
 import { setupSimulation } from './setup'
 import { running, type SetupJob } from '../api/setup'
 import type { Services } from '../api/contracts'
@@ -7,6 +10,8 @@ import { history, snapshot, volume } from './simulator'
 import { boundaries, report } from './periods'
 
 interface Database {
+  monitoring?: Incident[]
+  maintenance?: { serverId: string; started: number; ended?: number }[]
   jobs?: SetupJob[]
   servers: Server[]
   events: Incident[]
@@ -38,7 +43,13 @@ export function createMock(): Services {
       /* Memory-only session. */
     }
   }
-  save({})
+  const started = now
+  save({
+    monitoring: db.monitoring ?? db.events.filter((e) => e.type === 'offline'),
+    maintenance:
+      db.maintenance ??
+      db.servers.filter((s) => s.maintenance).map((s) => ({ serverId: s.id, started: now })),
+  })
   function get(id: string) {
     const server = db.servers.find((s) => s.id === id)
     if (!server) throw new Error('Unknown server')
@@ -96,6 +107,18 @@ export function createMock(): Services {
     save({ servers: [server, ...db.servers], next: seed + 1, events: [event, ...db.events] })
     return server
   }
+  function trackMaintenance(servers: Server[], jobs: SetupJob[] = []) {
+    const intervals = db.maintenance ?? []
+    const at = Date.now()
+    for (const server of servers) {
+      const active =
+        server.maintenance || jobs.some((job) => running(job) && job.plan.serverId === server.id)
+      const open = intervals.find((m) => m.serverId === server.id && !m.ended)
+      if (active && !open) intervals.push({ serverId: server.id, started: at })
+      if (!active && open) open.ended = at
+    }
+    return intervals
+  }
   function displayServer(server: Server): Server {
     const setupMaintenance = db.jobs?.some((j) => running(j) && j.plan.serverId === server.id) ?? false
     const status =
@@ -106,7 +129,16 @@ export function createMock(): Services {
           : db.events.some((e) => e.serverId === server.id && e.status !== 'resolved')
             ? 'warning'
             : 'online'
-    return { ...server, setupMaintenance, status }
+    const reasons = db.events.filter((e) => e.serverId === server.id && e.status !== 'resolved')
+    return {
+      ...server,
+      setupMaintenance,
+      status,
+      reasons,
+      lastReportAt: server.offlineAt ?? now,
+      agentCompatible: true,
+      agentUpdate: server.seed === 5,
+    }
   }
   return {
     setup: setupSimulation(
@@ -118,7 +150,7 @@ export function createMock(): Services {
             ? { ...e, status: 'resolved', ended: Date.now() }
             : e,
         )
-        save({ jobs, events })
+        save({ jobs, events, maintenance: trackMaintenance(db.servers, jobs) })
       },
       (info, target, release) =>
         create({ ...info, os: 'Ubuntu ' + release + ' LTS', arch: 'x86_64' }, target.ip),
@@ -133,13 +165,16 @@ export function createMock(): Services {
       async update(id, config) {
         const old = get(id)
         const server: Server = { ...old, ...config, status: old.status, setupMaintenance: undefined }
-        save({ servers: db.servers.map((s) => (s.id === id ? server : s)) })
+        const servers = db.servers.map((s) => (s.id === id ? server : s))
+        save({ maintenance: trackMaintenance(servers, db.jobs), servers })
         return displayServer(server)
       },
       async remove(id) {
         get(id)
         if (db.jobs?.some((j) => j.plan.serverId === id && running(j))) throw new Error('busy')
         save({
+          monitoring: db.monitoring?.filter((e) => e.serverId !== id),
+          maintenance: db.maintenance?.filter((e) => e.serverId !== id),
           jobs: db.jobs?.filter((j) => j.plan.serverId !== id),
           servers: db.servers.filter((s) => s.id !== id),
           events: db.events.filter((e) => e.serverId !== id),
@@ -151,16 +186,44 @@ export function createMock(): Services {
       async refresh() {
         now = Date.now()
       },
+      async diagnostics() {
+        const active = db.servers.filter((s) => !s.offlineAt).length
+        return {
+          version: panelVersion + '-demo',
+          agentVersion: panelVersion,
+          uptime: now - started,
+          databaseBytes: JSON.stringify(db).length,
+          walBytes: 0,
+          backupBytes: 0,
+          registered: db.servers.length,
+          active,
+          unavailable: db.servers.length - active,
+          reports: active * Math.floor((now - started) / 5000),
+          errors: 0,
+          lastBackup: null,
+          databaseOk: true,
+          backupOk: true,
+          backupIntervalHours: 24,
+          backupRetentionDays: 7,
+          backupLimit: 7,
+        }
+      },
       async current() {
         const { month: start } = boundaries(now, db.settings.timezone, 1)
-        return db.servers.map((s) => snapshot(s, now, month(s, start)))
+        return db.servers.map((s) => detailedSnapshot(s, snapshot(s, now, month(s, start))))
       },
-      async history(range, id) {
+      async history(range, id, end) {
         const list = id ? [get(id)] : db.servers.filter((s) => !s.offlineAt)
-        return list.map((s) => ({ id: s.id, points: history(s, range, now) }))
+        return list.map((s) => {
+          const points = history(s, range, Math.min(end ?? now, now))
+          return id ? detailedSeries(s, points, range) : { id: s.id, points }
+        })
       },
       async traffic(id) {
-        return report(get(id), now, db.settings.timezone)
+        return {
+          ...report(get(id), now, db.settings.timezone),
+          daily: dailyTraffic(get(id), now, db.settings.timezone),
+        }
       },
       subscribe(interval, onUpdate) {
         const refresh = () => {
@@ -179,6 +242,32 @@ export function createMock(): Services {
       },
     },
     incidents: {
+      async availability(id, days = 30) {
+        return availability(
+          db.monitoring ?? [],
+          db.servers.filter((s) => !id || s.id === id),
+          now,
+          days,
+          db.maintenance,
+        )
+      },
+      async page(f) {
+        const q = f.q?.trim().toLowerCase()
+        const all = db.events.filter(
+          (e) =>
+            (!f.id || f.id === e.id) &&
+            (!f.server || f.server === e.serverId) &&
+            (!f.type || f.type === e.type) &&
+            (!f.status || f.status === e.status) &&
+            (!f.severity || f.severity === e.severity) &&
+            (f.from == null || e.started >= f.from) &&
+            (f.until == null || e.started < f.until) &&
+            (!q ||
+              f.types?.split(',').includes(e.type) ||
+              [get(e.serverId).name, e.type, e.resource].join(' ').toLowerCase().includes(q)),
+        )
+        return { items: all.slice((f.page - 1) * f.limit, f.page * f.limit), total: all.length }
+      },
       async list() {
         return db.events
       },

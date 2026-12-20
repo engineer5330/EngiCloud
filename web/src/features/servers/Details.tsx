@@ -1,16 +1,18 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
+import { create } from 'zustand'
 import { SetupHistory } from '@/features/setup/Report'
-import { Link, useParams } from '@tanstack/react-router'
+import { Link, useParams, useSearch, useNavigate } from '@tanstack/react-router'
 import { Settings2, Copy, Cpu, MemoryStick, HardDrive, Clock } from 'lucide-react'
 import { useRows, useHistory } from '@/hooks/data'
 import { usePreferences } from '@/stores/preferences'
-import { useT, cityName, type Key } from '@/locales'
+import { useT, cityName } from '@/locales'
 import { Empty, IconButton, Skeleton, StatusBadge } from '@/components/ui'
 import { Flag } from '@/components/ui/Flag'
 import { Button } from '@/components/ui/button'
 import { DataTable, Pairs } from '@/components/ui/DataTable'
-import { Chart, NetworkChart, RangeSelector } from '@/components/charts/Chart'
-import type { Range, Row, Sample } from '@/types'
+import { RangeSelector } from '@/components/charts/Chart'
+import { OverviewCharts, ResourceCharts, type DeviceProps } from './MetricCharts'
+import { rangeSpan as span, type Range, type Row } from '@/types'
 import { masked, level } from '@/utils/metrics'
 import { dateTime, duration, number, percent, scaled } from '@/utils/format'
 import { copy } from '@/utils/actions'
@@ -19,7 +21,36 @@ import Network from './Network'
 
 const tabs = ['Overview', 'Network', 'Storage', 'System', 'Settings'] as const
 type Tab = (typeof tabs)[number]
-type ChartsProps = { points?: Sample[]; range: Range }
+const useRange = create<{ range: Range }>(() => ({ range: 'live' }))
+type Focus = { at?: number; metric?: string; resource?: string }
+
+function LastReport({ time }: { time: number }) {
+  const prefs = usePreferences((s) => s.settings)
+  const [now, tick] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => tick(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  if (!time) return <>—</>
+  const delay = Math.max(0, Math.floor((now - time) / 1000))
+  const [unit, seconds] =
+    delay >= 86400
+      ? (['day', 86400] as const)
+      : delay >= 3600
+        ? (['hour', 3600] as const)
+        : delay >= 60
+          ? (['minute', 60] as const)
+          : (['second', 1] as const)
+  const relative = new Intl.RelativeTimeFormat(prefs.locale, { numeric: 'auto' }).format(
+    -Math.floor(delay / seconds),
+    unit,
+  )
+  return (
+    <time dateTime={new Date(time).toISOString()}>
+      {dateTime(time, prefs, 'date')} {dateTime(time, prefs, 'time')} · {relative}
+    </time>
+  )
+}
 function Stats({ row }: { row: Row }) {
   const t = useT(),
     { server: s, metric: m } = row
@@ -64,84 +95,46 @@ function Stats({ row }: { row: Row }) {
     </div>
   )
 }
-function IO({ points, range }: ChartsProps) {
-  const t = useT()
-  return (
-    <Chart
-      title={t('Disk I/O')}
-      range={range}
-      data={points}
-      metrics={[
-        { key: 'read', color: 'memory', label: t('Read'), rate: true },
-        { key: 'write', color: 'tx', label: t('Write'), rate: true },
-      ]}
-    />
-  )
-}
-function Overview({ row, points, range }: ChartsProps & { row: Row }) {
-  const t = useT()
-  const single = (label: Key, key: keyof Sample, color: string, unit = '%') => (
-    <Chart
-      title={t(label)}
-      range={range}
-      data={points}
-      metrics={[{ key, color, label: t(label), unit }]}
-    />
-  )
-  return (
-    <>
-      <Stats row={row} />
-      <div className="two-col detail-charts">
-        {single('CPU usage', 'cpu', 'cpu')}
-        {single('Memory usage', 'memory', 'memory')}
-        <NetworkChart data={points} range={range} />
-        <IO points={points} range={range} />
-        {single('Load average', 'load', 'warning', '')}
-        {single('Swap usage', 'swap', 'rx')}
-      </div>
-    </>
-  )
-}
-function Storage({ row, points, range }: ChartsProps & { row: Row }) {
+function Storage({ row, ...chart }: DeviceProps) {
   const t = useT()
   return (
     <>
       <section className="panel section">
         <h2>{t('Disks')}</h2>
-        <DataTable
-          headers={[
-            'Disk',
-            'Mount point',
-            'File system',
-            'Capacity',
-            'Used',
-            'Free',
-            'Read',
-            'Write',
-            'IOPS',
-          ]}
-          rows={row.metric.drives.map((d) => [
-            d.name,
-            d.mount,
-            d.fs,
-            number(d.capacity) + ' GB',
-            number(d.used) + ' GB',
-            number(d.capacity - d.used) + ' GB',
-            scaled(d.read),
-            scaled(d.write),
-            d.iops,
-          ])}
-        />
+        {row.metric.drives.length === 0 ? (
+          <p className="muted padded">{t('No data')}</p>
+        ) : (
+          <DataTable
+            headers={[
+              'Disk',
+              'Mount point',
+              'File system',
+              'Capacity',
+              'Used',
+              'Free',
+              'Inodes',
+              'Read',
+              'Write',
+              'IOPS',
+            ]}
+            rows={row.metric.drives.map((d) => [
+              d.name,
+              d.mount,
+              d.fs,
+              number(d.capacity) + ' GB',
+              number(d.used) + ' GB',
+              number(Math.max(0, d.capacity - d.used)) + ' GB',
+              d.inodesUsed != null && d.inodesTotal
+                ? percent((100 * d.inodesUsed) / d.inodesTotal)
+                : '—',
+              d.ioAvailable === false ? '—' : scaled(d.read),
+              d.ioAvailable === false ? '—' : scaled(d.write),
+              d.ioAvailable === false ? '—' : d.iops,
+            ])}
+          />
+        )}
       </section>
-      <div className="two-col">
-        <Chart
-          title={t('Disk usage')}
-          range={range}
-          data={points}
-          metrics={[{ key: 'disk', label: t('Used'), color: 'memory', unit: '%' }]}
-        />
-        <IO points={points} range={range} />
-      </div>
+      <ResourceCharts row={row} {...chart} kind="drive" />
     </>
   )
 }
@@ -167,7 +160,15 @@ function System({ row }: { row: Row }) {
           ['Total RAM', number(s.ram) + ' GB'],
           ['Swap', number(sys.swap) + ' GB'],
           ['Uptime', duration(m.uptime, t)],
-          ['Agent version', sys.agent],
+          ['Agent version', sys.agent || '—'],
+          [
+            'Agent compatibility',
+            s.agentCompatible == null ? '—' : t(s.agentCompatible ? 'Compatible' : 'Incompatible'),
+          ],
+          [
+            'Agent update',
+            s.agentUpdate == null ? '—' : t(s.agentUpdate ? 'Update available' : 'Up to date'),
+          ],
           ['Last boot', dateTime(s.boot, zone)],
           ['Server time', dateTime(m.time, zone, 'date') + ' ' + dateTime(m.time, zone, 'time')],
           ['Time zone', sys.zone],
@@ -179,14 +180,46 @@ function System({ row }: { row: Row }) {
 }
 export default function Details() {
   const { id } = useParams({ from: '/layout/servers/$id' })
+  const focus = useSearch({ from: '/layout/servers/$id' })
+  return <ServerDetails key={JSON.stringify([id, focus])} id={id} {...focus} />
+}
+function ServerDetails({ id, at, metric, resource }: Focus & { id: string }) {
+  const navigate = useNavigate()
   const { rows, loading } = useRows(),
     t = useT(),
     prefs = usePreferences((s) => s.settings)
   const row = rows.find((r) => r.server.id === id)
-  const [tab, setTab] = useState<Tab>('Overview'),
-    [range, setRange] = useState<Range>('live')
+  const initialTab: Tab =
+    metric === 'disk' || metric === 'inodes' ? 'Storage' : metric === 'traffic' ? 'Network' : 'Overview'
+  const [tab, setTab] = useState<Tab>(initialTab)
+  const normalRange = useRange((s) => s.range)
+  const [incidentRange, setIncidentRange] = useState<Exclude<Range, 'live'>>('1h')
+  const [opened] = useState(Date.now)
+  const range = at ? incidentRange : normalRange
   const charts = tab !== 'Settings' && tab !== 'System'
-  const history = useHistory(range, id, !!row && charts)
+  const end = at ? Math.min(opened, at + span[incidentRange] / 2) : undefined
+  const [mount, chooseMount] = useState(initialTab === 'Storage' ? resource : undefined)
+  const [network, chooseNetwork] = useState<string>()
+  const drive = mount ?? row?.metric.drives[0]?.mount
+  const nic = network ?? row?.metric.interfaces[0]?.name
+  const scope =
+    tab === 'Storage' && drive ? 'drive:' + drive : tab === 'Network' && nic ? 'net:' + nic : 'host'
+  const history = useHistory(range, id, !!row && charts, end, scope)
+  const ready = !!history.data
+  useEffect(() => {
+    if (!at || !ready) return
+    const frame = requestAnimationFrame(() =>
+      document.querySelector('.details .metric-chart')?.scrollIntoView({ block: 'start' }),
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [at, ready])
+  function change(range: Range) {
+    if (at && range !== 'live') setIncidentRange(range)
+    else {
+      useRange.setState({ range })
+      if (at) void navigate({ to: '/servers/$id', params: { id }, search: {} })
+    }
+  }
   if (loading) return <Skeleton />
   if (!row)
     return (
@@ -195,7 +228,17 @@ export default function Details() {
       </Empty>
     )
   const { server: s, metric: m } = row
-  const props = { points: history.data?.[0]?.points, range, row }
+  const series = history.data?.find((item) => item.id === id)
+  const props = {
+    data: history.data ? (series?.points ?? []) : undefined,
+    step: series?.step,
+    stats: series?.stats,
+    range,
+    row,
+    at,
+    metric,
+    resources: series?.resources,
+  }
   return (
     <div className="stack details">
       <div className="title-row wrap">
@@ -206,8 +249,7 @@ export default function Details() {
         </div>
         <div className="row">
           <span className="muted text-xs">
-            {t(s.offlineAt ? 'Offline since' : 'Last updated')} ·{' '}
-            {dateTime(m.time, prefs, s.offlineAt ? 'both' : 'time')}
+            {t('Last report')} · <LastReport time={s.lastReportAt ?? m.time} />
           </span>
           <Button onClick={() => setTab('Settings')}>
             <Settings2 />
@@ -223,6 +265,18 @@ export default function Details() {
           </IconButton>
         )}
         <span>{[cityName(s.city, t), s.provider].filter(Boolean).join(' · ')}</span>
+        {s.offlineAt && (
+          <span className="danger">
+            {t('No agent reports since')} · {dateTime(s.offlineAt, prefs)}
+          </span>
+        )}
+        {m.system.agent && (
+          <span>
+            {t('Agent version')} · {m.system.agent}
+          </span>
+        )}
+        {s.agentCompatible === false && <span className="danger">{t('Incompatible')}</span>}
+        {s.agentUpdate && <span className="warning">{t('Update available')}</span>}
         {s.tags.map((tag) => (
           <span key={tag} className="tag">
             {tag}
@@ -238,11 +292,31 @@ export default function Details() {
             </button>
           ))}
         </div>
-        {charts && <RangeSelector range={range} change={setRange} />}
+        {charts && <RangeSelector range={range} change={change} />}
       </div>
-      {tab === 'Overview' && <Overview {...props} />}
-      {tab === 'Network' && <Network {...props} />}
-      {tab === 'Storage' && <Storage {...props} />}
+      {series?.resourcesTruncated && (tab === 'Storage' || tab === 'Network') && (
+        <p className="notice warning" role="status">
+          {t('Some devices are hidden. Select a shorter period to narrow the list.')}
+        </p>
+      )}
+      {at && charts && (
+        <div className="row wrap incident-chart">
+          <span>
+            {t('Incident time')} · {dateTime(at, prefs, 'date')} {dateTime(at, prefs, 'time')}
+          </span>
+          <Button size="sm" onClick={() => change('live')}>
+            {t('Back to live data')}
+          </Button>
+        </div>
+      )}
+      {tab === 'Overview' && (
+        <>
+          {!at && <Stats row={row} />}
+          <OverviewCharts {...props} />
+        </>
+      )}
+      {tab === 'Network' && <Network {...props} resource={nic} choose={chooseNetwork} />}
+      {tab === 'Storage' && <Storage {...props} resource={drive} choose={chooseMount} />}
       {tab === 'System' && <System row={row} />}
       {tab === 'Settings' && (
         <>

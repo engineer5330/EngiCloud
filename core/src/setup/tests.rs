@@ -444,6 +444,7 @@ impl Fixture {
                     session: digest(&self.owner),
                     expires: now() + 180000,
                     stage: Stage::Key(KeyCheck {
+                        checked_at: now(),
                         target,
                         previous,
                         fingerprint: self.fingerprint.clone(),
@@ -659,7 +660,9 @@ async fn approved_job_registers_exactly_once_and_leaves_no_credentials() {
     inspected(&mut pipe, &state).await;
     assert!(matches!(receive(&mut pipe).await, Action::Updates));
     state.facts.updates_enabled = true;
+    state.facts.reboot = true;
     ok(&mut pipe).await;
+    inspected(&mut pipe, &state).await;
     assert!(matches!(receive(&mut pipe).await, Action::Docker));
     state.facts.docker = "29".into();
     state.facts.compose = "5".into();
@@ -700,6 +703,8 @@ async fn approved_job_registers_exactly_once_and_leaves_no_credentials() {
         ..Default::default()
     };
     report.system.hostname = "example".into();
+    report.protocol = Some(engicloud_protocol::PROTOCOL);
+    report.sampled_at = Some(now() - 15_000);
     let enrolled = call(app, "POST", "agent/enroll", &token, json!(report), 200).await;
     assert_eq!(enrolled["id"], plan["id"]);
     let id = enrolled["id"].as_str().unwrap();
@@ -722,10 +727,41 @@ async fn approved_job_registers_exactly_once_and_leaves_no_credentials() {
         .execute(&app.db)
         .await
         .unwrap();
+    report.sampled_at = Some(now() - 10_000);
     call(app, "POST", "agent/report", key, json!(report), 204).await;
+    // Neither a duplicate nor a historical delivery can confirm the service.
+    call(app, "POST", "agent/report", key, json!(report), 204).await;
+    let mut past = report.clone();
+    past.sampled_at = Some(now() - 20_000);
+    call(
+        app,
+        "POST",
+        "agent/batch",
+        key,
+        json!({"samples":[past]}),
+        204,
+    )
+    .await;
     state.facts.agent = true;
     state.agent_hash = digest(key);
     ok(&mut pipe).await;
+    assert!(timeout(Duration::from_millis(200), pipe.read::<Action>())
+        .await
+        .is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT reports FROM agent_activity WHERE server=?")
+            .bind(id)
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+        1
+    );
+    sqlx::query("UPDATE servers SET updated=updated-5000")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    report.sampled_at = Some(now());
+    call(app, "POST", "agent/report", key, json!(report), 204).await;
     inspected(&mut pipe, &state).await;
     let job = f.finished(&plan).await;
     assert_eq!(job["status"], "done");
@@ -733,6 +769,11 @@ async fn approved_job_registers_exactly_once_and_leaves_no_credentials() {
     assert_eq!(f.server().await["setupMaintenance"], false);
     assert_eq!(job["plan"]["serverId"], id);
     assert_eq!(job["completed"], plan["steps"]);
+    assert_eq!(job["rebootRequired"], true);
+    assert!(job["durations"]["agent"].as_u64().unwrap() >= 200);
+    for step in plan["steps"].as_array().unwrap() {
+        assert!(job["durations"][step.as_str().unwrap()].is_u64());
+    }
     assert_eq!(job["result"], json!(state.facts));
     let mut again = f.challenge().await;
     again["serverId"] = json!(id);
@@ -818,6 +859,11 @@ impl Fixture {
 async fn maintenance_tracks_running_and_restoring_until_terminal_state() {
     let f = Fixture::new().await;
     let app = &f.app;
+    // Retain the pre-0.3.1 owner's warning-only policy for this lifecycle.
+    sqlx::query("UPDATE owner SET settings='{}'")
+        .execute(&app.db)
+        .await
+        .unwrap();
     let ticket = call(
         app,
         "POST",
@@ -880,7 +926,10 @@ async fn maintenance_tracks_running_and_restoring_until_terminal_state() {
     assert!(matches!(receive(&mut pipe).await, Action::Reconnect));
     ok(&mut pipe).await;
     inspected(&mut pipe, &state).await;
-    assert_eq!(f.finished(&plan).await["problem"], "restored");
+    let failed = f.finished(&plan).await;
+    assert_eq!(failed["problem"], "restored");
+    assert_eq!(failed["cause"], "firewall");
+    assert!(failed["durations"]["firewall"].is_u64());
     assert_eq!(f.server().await["status"], "offline");
     for _ in 0..2 {
         crate::nodes::sweep(app, false).await.unwrap();
@@ -996,6 +1045,7 @@ async fn changed_state_rollback_verification_and_crash_recovery() {
     let failed = f.finished(&plan).await;
     assert_eq!(failed["problem"], "changed");
     assert_eq!(failed["completed"], json!([]));
+    assert!(failed["durations"]["check"].is_u64());
     for restored in [true, false] {
         request["id"] = f.challenge().await["id"].clone();
         let (plan, mut pipe) = f.preview(&request, &state).await;
@@ -1021,6 +1071,9 @@ async fn changed_state_rollback_verification_and_crash_recovery() {
             if restored { "restored" } else { "unknown" }
         );
         assert_eq!(result["result"].is_object(), restored);
+        assert_eq!(result["cause"], "access");
+        assert_eq!(result["current"], "verify");
+        assert!(result["durations"]["verify"].is_u64());
     }
     let app = &f.app;
     sqlx::query("UPDATE setup_jobs SET active=1 WHERE id=?")
@@ -1207,4 +1260,195 @@ async fn firewall_approval_is_bound_to_a_preview_and_explicit_for_replacement() 
     )
     .await;
     assert_eq!(blocked["error"], "firewallConflict");
+}
+
+#[tokio::test]
+async fn failed_operations_keep_their_step_and_require_a_fresh_plan() {
+    let f = Fixture::new().await;
+    let state = example();
+    for (step, problem) in [
+        (Step::Updates, Problem::Packages),
+        (Step::Docker, Problem::Docker),
+        (Step::Hardening, Problem::Access),
+        (Step::Agent, Problem::Agent),
+    ] {
+        let mut req = f.challenge().await;
+        req["profile"] = json!(Profile {
+            updates: step == Step::Updates,
+            docker: step == Step::Docker,
+            disable_root: step == Step::Hardening,
+            ..Default::default()
+        });
+        if step == Step::Hardening {
+            req["access"]["method"] = json!("key");
+        }
+        let (plan, mut pipe) = f.preview(&req, &state).await;
+        let (stale, _pending) = f.preview(&f.challenge().await, &state).await;
+        f.apply(&plan, 200).await;
+        inspected(&mut pipe, &state).await;
+        if step == Step::Hardening {
+            assert!(matches!(
+                receive(&mut pipe).await,
+                Action::Arm {
+                    hardening: true,
+                    ..
+                }
+            ));
+            ok(&mut pipe).await;
+        }
+        assert!(matches!(
+            (step, receive(&mut pipe).await),
+            (Step::Updates, Action::Updates)
+                | (Step::Docker, Action::Docker)
+                | (Step::Hardening, Action::Hardening { .. })
+                | (Step::Agent, Action::Agent { .. })
+        ));
+        pipe.send(&Err::<(), _>(problem)).await.unwrap();
+        if step == Step::Hardening {
+            assert!(matches!(receive(&mut pipe).await, Action::Restore { .. }));
+            ok(&mut pipe).await;
+            assert!(matches!(receive(&mut pipe).await, Action::Reconnect));
+            pipe.send(&Err::<(), _>(Problem::Unreachable))
+                .await
+                .unwrap();
+        } else {
+            inspected(&mut pipe, &state).await;
+        }
+        let failed = f.finished(&plan).await;
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["current"], json!(step));
+        assert_eq!(failed["completed"], json!(["check"]));
+        assert!(failed["durations"][json!(step).as_str().unwrap()].is_u64());
+        if step == Step::Hardening {
+            assert_eq!(failed["problem"], "unknown");
+            assert_eq!(failed["cause"], "access");
+            assert!(!failed["restoreBy"].is_null());
+            assert!(failed["result"].is_null());
+        } else {
+            assert_eq!(failed["problem"], json!(problem));
+        }
+        f.apply(&plan, 410).await;
+        f.apply(&stale, 410).await;
+        call(&f.app, "POST", "setup/preview", &f.owner, req, 410).await;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM invitations")
+                .fetch_one(&f.app.db)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn finish_requires_the_enrolled_agent_and_recovery_preserves_unknown_access() {
+    let f = Fixture::new().await;
+    let invite = call(
+        &f.app,
+        "POST",
+        "enrollments",
+        &f.owner,
+        json!({"name":"node","country":"GB","city":"London"}),
+        200,
+    )
+    .await;
+    let mut report = Report {
+        ram: 4.,
+        cores: 2,
+        ..Default::default()
+    };
+    report.system.hostname = "node".to_owned();
+    let node = call(
+        &f.app,
+        "POST",
+        "agent/enroll",
+        invite["token"].as_str().unwrap(),
+        json!(report),
+        200,
+    )
+    .await;
+    let mut state = example();
+    state.facts.agent = true;
+    state.agent_hash = digest(node["key"].as_str().unwrap());
+
+    for correct in [false, true] {
+        let mut req = f.challenge().await;
+        req["info"] = Value::Null;
+        req["serverId"] = node["id"].clone();
+        req["profile"] = json!(Profile::default());
+        let (plan, mut pipe) = f.preview(&req, &state).await;
+        assert_eq!(plan["steps"], json!(["check", "finish"]));
+        f.apply(&plan, 200).await;
+        inspected(&mut pipe, &state).await;
+        let mut final_state = state.clone();
+        if !correct {
+            final_state.agent_hash = secret();
+        }
+        inspected(&mut pipe, &final_state).await;
+        if !correct {
+            inspected(&mut pipe, &final_state).await;
+        }
+        let result = f.finished(&plan).await;
+        assert_eq!(result["current"], "finish");
+        assert!(result["durations"]["finish"].is_u64());
+        if correct {
+            assert_eq!(result["status"], "done");
+        } else {
+            assert_eq!(result["status"], "failed");
+            assert_eq!(result["problem"], "agent");
+        }
+    }
+
+    // Older pending jobs had no per-step timing or reboot fields. A crash
+    // while rollback was pending cannot be taken as proof of restoration.
+    let mut req = f.challenge().await;
+    req["info"] = Value::Null;
+    req["serverId"] = node["id"].clone();
+    req["profile"] = json!(Profile {
+        firewall: true,
+        ..Default::default()
+    });
+    let (plan, mut pipe) = f.preview(&req, &state).await;
+    f.apply(&plan, 200).await;
+    inspected(&mut pipe, &state).await;
+    assert!(matches!(receive(&mut pipe).await, Action::Arm { .. }));
+    ok(&mut pipe).await;
+    assert!(matches!(receive(&mut pipe).await, Action::Firewall { .. }));
+    // Exercise startup on a separate disposable database so the original
+    // execution cannot race with recovery or attest to a successful restore.
+    let dir = tempfile::tempdir().unwrap();
+    let copy = App::open(dir.path().into(), secret()).await.unwrap();
+    let id = plan["id"].as_str().unwrap();
+    let pending: String = sqlx::query_scalar(
+        "SELECT json_remove(report,'$.durations','$.rebootRequired') FROM setup_jobs WHERE id=?",
+    )
+    .bind(id)
+    .fetch_one(&f.app.db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO setup_jobs VALUES(?,'host','node',?,1,?3,?3,?4)")
+        .bind(id)
+        .bind(node["id"].as_str().unwrap())
+        .bind(now())
+        .bind(pending)
+        .execute(&copy.db)
+        .await
+        .unwrap();
+    super::recover(&copy).await.unwrap();
+    let recovered: String = sqlx::query_scalar("SELECT report FROM setup_jobs WHERE active=0")
+        .fetch_one(&copy.db)
+        .await
+        .unwrap();
+    let job: Value = serde_json::from_str(&recovered).unwrap();
+    assert_eq!(job["problem"], "unknown");
+    assert_eq!(job["cause"], "interrupted");
+    assert_eq!(job["current"], "firewall");
+    assert!(job["result"].is_null());
+    pipe.send(&Err::<(), _>(Problem::Firewall)).await.unwrap();
+    assert!(matches!(receive(&mut pipe).await, Action::Restore { .. }));
+    ok(&mut pipe).await;
+    assert!(matches!(receive(&mut pipe).await, Action::Reconnect));
+    ok(&mut pipe).await;
+    inspected(&mut pipe, &state).await;
+    assert_eq!(f.finished(&plan).await["problem"], "restored");
 }

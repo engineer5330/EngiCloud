@@ -386,3 +386,55 @@
     gap: 8px;
   }
 }
+.top-actions .core-state.interrupted {
+  color: var(--warning);
+}
+.top-actions .core-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.server-reason {
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  margin-top: 3px;
+}
+.server-table .server-reason {
+  max-width: 150px;
+}
+.badge.critical {
+  color: var(--danger);
+}
+.badge.unknown {
+  color: var(--secondary);
+}
+.server-table .badge.offline,
+.server-card .badge.offline {
+  white-space: normal;
+}
+@media (max-width: 1199px) {
+  .top-actions .core-state span {
+    display: none;
+  }
+}
+@media (max-width: 600px) {
+  .top-actions .core-state {
+    width: 8px;
+    flex-shrink: 0;
+  }
+  .server-card .badge {
+    font-size: 11px;
+  }
+}
+@media (max-width: 1199px) {
+  .top-actions .core-state {
+    border: 0;
+    padding: 0;
+    width: 8px;
+    background: none;
+    justify-content: center;
+  }
+}

@@ -37,6 +37,8 @@ pub struct Config {
     maintenance: bool,
     notifications: bool,
     quota: metrics::Quota,
+    #[serde(default, skip_serializing_if = "incidents::Thresholds::is_empty")]
+    thresholds: incidents::Thresholds,
 }
 pub async fn issue(app: &App, info: Info) -> Result<Value> {
     issue_for(app, info, None).await
@@ -67,7 +69,9 @@ pub async fn issue_for(app: &App, info: Info, setup: Option<&str>) -> Result<Val
         info,
         maintenance: false,
         notifications: true,
+        thresholds: incidents::Thresholds::new(),
         quota: metrics::Quota {
+            levels: None,
             gb: 10000,
             day: 1,
             direction: "total".into(),
@@ -91,11 +95,13 @@ pub async fn enroll(
     h: HeaderMap,
     Json(r): Json<Report>,
 ) -> Result<Json<Value>> {
-    if !r.valid() {
+    let at = now();
+    ingest::validate(&r, at)?;
+    let sampled = r.sampled_at.unwrap_or(at);
+    if sampled < at - 30_000 {
         return Err(BAD);
     }
     let mut tx = app.db.begin().await?;
-    let at = now();
     let row =
         sqlx::query("DELETE FROM invitations WHERE digest=? AND expires>? RETURNING id,config")
             .bind(header(&h, "x-engicloud-agent")?)
@@ -120,8 +126,9 @@ pub async fn enroll(
     sqlx::query("INSERT INTO servers(id,name,digest,config,report,since,updated,previous_cpu) VALUES(?,?,?,?,?,?,?,?)")
         .bind(&id).bind(cfg.info.name).bind(digest(&key)).bind(config).bind(serde_json::to_string(&r)?)
         .bind(at).bind(at).bind(r.cpu).execute(&mut *tx).await?;
-    metrics::record(&mut tx, &id, at, &r, None).await?;
+    metrics::record(&mut tx, &id, sampled, &r, None).await?;
     instant(&mut tx, &id, "online", at).await?;
+    live(&mut tx, &id, &r, &r, at, false).await?;
     tx.commit().await?;
     app.notify();
     Ok(Json(json!({"id":id,"key":key})))
@@ -137,110 +144,77 @@ async fn instant(db: &mut SqliteConnection, id: &str, kind: &str, at: i64) -> Re
         .await?;
     Ok(())
 }
-async fn alarm(
+// Called in the same transaction as the new live sample. Historical
+// reports and retries must never advance clocks or change current alarms.
+pub async fn live(
     db: &mut SqliteConnection,
     id: &str,
-    kind: &str,
-    value: f64,
-    active: bool,
+    r: &Report,
+    prev: &Report,
     at: i64,
+    replay_pending: bool,
 ) -> Result<()> {
-    if active {
-        sqlx::query(
-            "INSERT OR IGNORE INTO events(server,type,severity,started,value) VALUES(?,?,?,?,?)",
-        )
-        .bind(id)
-        .bind(kind)
-        .bind(if kind == "offline" {
-            "critical"
-        } else {
-            "warning"
-        })
-        .bind(at)
-        .bind(value)
-        .execute(db)
-        .await?;
-    } else {
-        sqlx::query("UPDATE events SET ended=? WHERE server=? AND type=? AND ended IS NULL")
-            .bind(at)
+    let row = sqlx::query(
+        "SELECT config,offline,id IN (SELECT server FROM setup_maintenance) AS setup_active
+        FROM servers WHERE id=?",
+    )
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await?;
+    let cfg: Config = serde_json::from_str(row.get("config"))?;
+    let watch = cfg.notifications && !cfg.maintenance && !row.get::<bool, _>("setup_active");
+    if row.get::<Option<i64>, _>("offline").is_some() {
+        sqlx::query("UPDATE servers SET offline=NULL WHERE id=?")
             .bind(id)
-            .bind(kind)
-            .execute(db)
+            .execute(&mut *db)
             .await?;
+        sqlx::query(
+            "UPDATE events SET ended=? WHERE server=? AND type='offline' AND ended IS NULL",
+        )
+        .bind(at)
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+        if watch {
+            instant(db, id, "online", at).await?;
+        }
+    }
+    if watch {
+        let rebooted = match (&prev.boot_id, &r.boot_id) {
+            (Some(old), Some(new)) => old != new,
+            _ => r.uptime < prev.uptime,
+        };
+        if rebooted {
+            instant(db, id, "reboot", at).await?;
+        }
+        if rebooted
+            || r.sampled_at
+                .zip(prev.sampled_at)
+                .is_some_and(|(time, old)| time - old > 8_000)
+        {
+            sqlx::query("DELETE FROM alert_timers WHERE server=?")
+                .bind(id)
+                .execute(&mut *db)
+                .await?;
+        }
+        incidents::evaluate(
+            db,
+            id,
+            r,
+            &cfg.thresholds,
+            (!replay_pending).then_some(&cfg.quota),
+            at,
+        )
+        .await?;
     }
     Ok(())
 }
 
-pub async fn report(
-    State(app): State<App>,
-    h: HeaderMap,
-    Json(r): Json<Report>,
-) -> Result<StatusCode> {
-    let key = header(&h, "x-engicloud-agent")?;
-    if !r.valid() {
-        return Err(BAD);
-    }
-    let at = now();
-    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let row = sqlx::query(
-        "SELECT id,config,updated,offline,report,
-         id IN (SELECT server FROM setup_maintenance) AS setup_active
-         FROM servers WHERE digest=?",
-    )
-    .bind(&key)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(DENIED)?;
-    let id: &str = row.get("id");
-    if at - row.get::<i64, _>("updated") < 2500 {
-        return Err(SLOW);
-    }
-    let prev: Report = serde_json::from_str(row.get("report"))?;
-    let cfg: Config = serde_json::from_str(row.get("config"))?;
-    let prefs = metrics::settings(&mut tx).await?;
-    sqlx::query("UPDATE servers SET report=?,updated=?,previous_cpu=?,offline=NULL WHERE id=?")
-        .bind(serde_json::to_string(&r)?)
-        .bind(at)
-        .bind(prev.cpu)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    metrics::record(&mut tx, id, at, &r, Some(&prev)).await?;
-    if row.get::<Option<i64>, _>("offline").is_some() {
-        alarm(&mut tx, id, "offline", 0., false, at).await?;
-        instant(&mut tx, id, "online", at).await?;
-    }
-    if r.uptime < prev.uptime {
-        instant(&mut tx, id, "reboot", at).await?
-    }
-    let watch = cfg.notifications && !cfg.maintenance && !row.get::<bool, _>("setup_active");
-    for (kind, value, default) in [
-        ("cpu", r.cpu, 90.),
-        ("memory", r.memory, 85.),
-        ("disk", r.disk, 90.),
-    ] {
-        let limit = prefs[kind].as_f64().unwrap_or(default);
-        alarm(&mut tx, id, kind, value, watch && value >= limit, at).await?;
-    }
-    let percent = metrics::usage(&mut tx, id, &prefs, &cfg.quota, at).await?;
-    alarm(
-        &mut tx,
-        id,
-        "traffic",
-        percent,
-        watch && percent >= 100.,
-        at,
-    )
-    .await?;
-    tx.commit().await?;
-    app.notify();
-    Ok(StatusCode::NO_CONTENT)
-}
 pub async fn sweep(app: &App, prune: bool) -> Result<()> {
     let at = now();
     let mut tx = app.db.begin().await?;
     let gone =
-        sqlx::query("UPDATE servers SET offline=updated WHERE updated<? AND offline IS NULL")
+        sqlx::query("UPDATE servers SET offline=updated+30000 WHERE updated>0 AND updated<? AND offline IS NULL")
             .bind(at - 30_000)
             .execute(&mut *tx)
             .await?;
@@ -259,6 +233,7 @@ pub async fn sweep(app: &App, prune: bool) -> Result<()> {
     .execute(&mut *tx)
     .await?;
     if prune {
+        history::prune(&mut tx, at).await?;
         for q in [
             "DELETE FROM invitations WHERE expires<?",
             "DELETE FROM sessions WHERE expires<?",
@@ -268,6 +243,7 @@ pub async fn sweep(app: &App, prune: bool) -> Result<()> {
         for (q, days) in [
             ("DELETE FROM setup_jobs WHERE active=0 AND updated<?", 90),
             ("DELETE FROM samples WHERE time<?", 30),
+            ("DELETE FROM availability_intervals WHERE ended<?", 30),
             ("DELETE FROM traffic WHERE time<?", 65),
             ("DELETE FROM events WHERE ended<?", 90),
         ] {
@@ -283,17 +259,48 @@ pub async fn sweep(app: &App, prune: bool) -> Result<()> {
     }
     Ok(())
 }
+fn agent_version(value: &str) -> Option<[u32; 3]> {
+    let mut parts = value
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()?
+        .split('.');
+    let version = [
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ];
+    parts.next().is_none().then_some(version)
+}
+
 pub async fn state(State(app): State<App>) -> Result<Json<Value>> {
-    let mut db = app.db.acquire().await?;
+    let mut db = app.db.begin().await?;
+    let at_now = now();
+    let mut reasons = std::collections::BTreeMap::<String, Vec<Value>>::new();
+    let events = sqlx::query("SELECT * FROM events WHERE ended IS NULL ORDER BY severity='critical' DESC, started DESC,id DESC")
+        .fetch_all(&mut *db).await?;
+    for event in events {
+        reasons
+            .entry(event.get("server"))
+            .or_default()
+            .push(incidents::event(&event));
+    }
     let prefs = metrics::settings(&mut db).await?;
     let mut servers = Vec::new();
     let mut metrics = Vec::new();
     let rows = sqlx::query(
-        "SELECT id,config,report,since,updated,offline,previous_cpu,
-        id IN (SELECT server FROM setup_maintenance) AS setup_active,
-        EXISTS(SELECT 1 FROM events WHERE server=servers.id AND ended IS NULL) AS warning
-        FROM servers ORDER BY since",
+        "SELECT s.id,config,report,since,updated,offline,previous_cpu,
+        s.id IN (SELECT server FROM setup_maintenance) AS setup_active,
+        (SELECT cpu FROM samples m WHERE m.server=s.id
+            AND m.time BETWEEN COALESCE(json_extract(s.report,'$.sampledAt'),s.updated)-63000
+            AND COALESCE(json_extract(s.report,'$.sampledAt'),s.updated)-57000
+            ORDER BY m.time DESC LIMIT 1) AS minute_cpu,
+        TOTAL(t.rx) AS month_rx,TOTAL(t.tx) AS month_tx
+        FROM servers s LEFT JOIN traffic t ON t.server=s.id AND t.time>=? AND t.time<=?
+        GROUP BY s.id ORDER BY since",
     )
+    .bind(metrics::month_start(&prefs, at_now))
+    .bind(at_now)
     .fetch_all(&mut *db)
     .await?;
     for row in rows {
@@ -301,14 +308,21 @@ pub async fn state(State(app): State<App>) -> Result<Json<Value>> {
         let mut server: Value = serde_json::from_str(row.get("config"))?;
         let mut report: Value = serde_json::from_str(row.get("report"))?;
         let at: i64 = row.get("updated");
-        let offline: Option<i64> = row.get("offline");
+        let offline = row
+            .get::<Option<i64>, _>("offline")
+            .or_else(|| (at > 0 && at < at_now - 30_000).then_some(at.saturating_add(30_000)));
+        let open = reasons.remove(id).unwrap_or_default();
         let setup_active = row.get::<bool, _>("setup_active");
         server["setupMaintenance"] = json!(setup_active);
         let status = if setup_active || server["maintenance"] == true {
             "maintenance"
+        } else if at <= 0 {
+            "unknown"
         } else if offline.is_some() {
             "offline"
-        } else if row.get::<bool, _>("warning") {
+        } else if open.iter().any(|e| e["severity"] == "critical") {
+            "critical"
+        } else if !open.is_empty() {
             "warning"
         } else {
             "online"
@@ -319,18 +333,32 @@ pub async fn state(State(app): State<App>) -> Result<Json<Value>> {
         server["id"] = json!(id);
         server["since"] = json!(row.get::<i64, _>("since"));
         server["status"] = json!(status);
+        server["lastReportAt"] = json!(at);
+        server["reasons"] = Value::Array(open);
+        server["agentCompatible"] = json!(report["protocol"]
+            .as_u64()
+            .is_none_or(|v| v == u64::from(engicloud_protocol::PROTOCOL)));
+        if let Some(version) = report["system"]["agent"].as_str().and_then(agent_version) {
+            server["agentUpdate"] = json!(
+                agent_version(env!("CARGO_PKG_VERSION")).is_some_and(|latest| version < latest)
+            );
+        }
         server["disk"] = report["capacity"].take();
-        server["boot"] = json!(at - report["uptime"].as_i64().unwrap_or_default());
+        let sampled = report["sampledAt"].as_i64().unwrap_or(at);
+        server["boot"] = json!(sampled - report["uptime"].as_i64().unwrap_or_default());
         if let Some(time) = offline {
             server["offlineAt"] = json!(time)
         }
         report["id"] = json!(id);
-        report["time"] = json!(at);
+        report["time"] = json!(sampled);
+        report["cpuMinuteAgo"] = json!(row.get::<Option<f64>, _>("minute_cpu"));
         report["previousCpu"] = json!(row.get::<f64, _>("previous_cpu"));
-        report["month"] = metrics::month(&mut db, id, &prefs, now()).await?;
+        report["month"] =
+            json!({"rx":row.get::<f64,_>("month_rx"),"tx":row.get::<f64,_>("month_tx")});
         servers.push(server);
         metrics.push(report);
     }
+    db.commit().await?;
     Ok(Json(json!({"servers":servers,"metrics":metrics})))
 }
 pub(crate) async fn close_incidents(
@@ -338,6 +366,10 @@ pub(crate) async fn close_incidents(
     id: &str,
     at: i64,
 ) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM alert_timers WHERE server=?")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
     sqlx::query("UPDATE events SET ended=? WHERE server=? AND ended IS NULL")
         .bind(at)
         .bind(id)
@@ -353,6 +385,7 @@ pub async fn update(
 ) -> Result<StatusCode> {
     cfg.info.validate()?;
     cfg.quota.validate()?;
+    incidents::validate(&cfg.thresholds)?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     if sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM setup_jobs WHERE active AND name=? AND server IS NOT ? AND id<>?)")
@@ -391,19 +424,12 @@ pub async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<St
     Ok(StatusCode::NO_CONTENT)
 }
 pub async fn events(State(app): State<App>) -> Result<Json<Vec<Value>>> {
-    let rows =
-        sqlx::query("SELECT * FROM events ORDER BY ended IS NULL DESC,started DESC LIMIT 500")
-            .fetch_all(&app.db)
-            .await?;
-    Ok(Json(rows.iter().map(|row|{
-        let ended:Option<i64>=row.get("ended");
-        let status=if ended.is_some(){"resolved"}else if row.get::<bool,_>("acknowledged"){"acknowledged"}else{"active"};
-        let mut event=json!({"id":row.get::<i64,_>("id").to_string(),"serverId":row.get::<String,_>("server"),
-            "type":row.get::<String,_>("type"),"severity":row.get::<String,_>("severity"),"started":row.get::<i64,_>("started"),"status":status});
-        if let Some(at)=ended{event["ended"]=json!(at)}
-        if let Some(value)=row.get::<Option<f64>,_>("value"){event["value"]=json!(value)}
-        event
-    }).collect()))
+    let rows = sqlx::query(
+        "SELECT * FROM events ORDER BY ended IS NULL DESC,started DESC,id DESC LIMIT 500",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    Ok(Json(rows.iter().map(incidents::event).collect()))
 }
 pub async fn ack(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode> {
     sqlx::query("UPDATE events SET acknowledged=1 WHERE id=? AND ended IS NULL RETURNING id")

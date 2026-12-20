@@ -1,17 +1,46 @@
 export type Locale = 'en' | 'ru'
 export type Theme = 'light' | 'dark' | 'system'
 export type View = 'grid' | 'table'
-export const statuses = ['online', 'warning', 'offline', 'maintenance'] as const
+export const statuses = ['online', 'warning', 'critical', 'unknown', 'offline', 'maintenance'] as const
 export type Status = (typeof statuses)[number]
 export const ranges = ['live', '1h', '6h', '24h', '7d', '30d'] as const
 export type Range = (typeof ranges)[number]
-export const eventTypes = ['offline', 'online', 'cpu', 'memory', 'disk', 'traffic', 'reboot'] as const
+export const rangeSpan = {
+  live: 600000,
+  '1h': 3600000,
+  '6h': 21600000,
+  '24h': 86400000,
+  '7d': 604800000,
+  '30d': 2592000000,
+}
+export const eventTypes = [
+  'offline',
+  'online',
+  'cpu',
+  'memory',
+  'disk',
+  'traffic',
+  'reboot',
+  'inodes',
+  'pressure',
+  'oom',
+] as const
 export type EventType = (typeof eventTypes)[number]
 export type Severity = 'critical' | 'warning' | 'info'
 export type IncidentStatus = 'active' | 'acknowledged' | 'resolved'
 export type Direction = 'rx' | 'tx' | 'total'
 
+export type Resource = 'cpu' | 'memory' | 'disk' | 'inodes' | 'pressure'
+export interface Threshold {
+  warning: number
+  critical: number
+  recovery: number
+  duration: number
+  closeDelay: number
+}
+export type Thresholds = Partial<Record<Resource, Threshold>>
 export interface Quota {
+  levels?: number[]
   gb: number
   day: number
   direction: Direction
@@ -27,11 +56,16 @@ export interface ServerInfo {
   arch: string
 }
 export interface ServerConfig extends ServerInfo {
+  thresholds?: Thresholds
   maintenance: boolean
   notifications: boolean
   quota: Quota
 }
 export interface Server extends ServerConfig {
+  lastReportAt?: number
+  agentUpdate?: boolean
+  agentCompatible?: boolean
+  reasons?: Incident[]
   setupMaintenance?: boolean
   id: string
   ip: string
@@ -51,6 +85,11 @@ export interface Traffic {
   tx: number
 }
 export interface Sample extends Traffic {
+  extra?: Record<string, number>
+  gapBefore?: boolean
+  min?: Record<string, number>
+  max?: Record<string, number>
+  last?: Record<string, number>
   time: number
   cpu: number
   memory: number
@@ -69,7 +108,19 @@ export interface Snapshot extends Sample {
     agent: string
     zone: string
   }
-  interfaces: { name: string; ip: string; connections: number; errors: number }[]
+  interfaces: {
+    name: string
+    ip: string
+    connections: number
+    errors: number
+    rx?: number
+    tx?: number
+    rxBytes?: number
+    txBytes?: number
+    dropped?: number
+    counted?: boolean
+    ifIndex?: number
+  }[]
   drives: {
     name: string
     mount: string
@@ -79,17 +130,27 @@ export interface Snapshot extends Sample {
     read: number
     write: number
     iops: number
+    ioAvailable?: boolean
+    inodesTotal?: number
+    inodesUsed?: number
+    inodesFree?: number
   }[]
   id: string
   uptime: number
   previousCpu: number
+  cpuMinuteAgo?: number | null
   month: Traffic
 }
 export interface Series {
+  resources?: string[]
+  resourcesTruncated?: boolean
+  stats?: Record<string, { min: number; max: number; avg: number }>
+  step?: number
   id: string
   points: Sample[]
 }
 export interface TrafficReport {
+  daily?: (Traffic & { time: number })[]
   today: Traffic
   yesterday: Traffic
   week: Traffic
@@ -108,8 +169,48 @@ export interface Incident {
   ended?: number
   status: IncidentStatus
   value?: number
+  resource?: string
+  peak?: number
+  threshold?: number
+}
+export interface EventFilters {
+  page: number
+  limit: number
+  server?: string
+  status?: string
+  severity?: string
+  type?: string
+  from?: number
+  until?: number
+  q?: string
+  types?: string
+  id?: string
+}
+export interface Availability {
+  percent: number | null
+  days: { start: number; down: number; value: number | null }[]
+}
+export interface Diagnostics {
+  version: string
+  agentVersion: string
+  uptime: number
+  databaseBytes: number
+  walBytes: number
+  backupBytes: number
+  registered: number
+  active: number
+  unavailable: number
+  reports: number
+  errors: number
+  lastBackup: number | null
+  databaseOk: boolean
+  backupOk: boolean
+  backupIntervalHours: number
+  backupRetentionDays: number
+  backupLimit: number
 }
 export interface Settings {
+  thresholds?: Thresholds
   setupProfiles: import('@/services/api/setup').SetupTemplate[]
   title: string
   locale: Locale

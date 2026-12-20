@@ -132,9 +132,10 @@ pub async fn login(State(app): State<App>, Json(input): Json<Credentials>) -> Re
             return Err(DENIED);
         }
         let encoded = hash(pass).await?;
-        sqlx::query("INSERT INTO owner (id,email,password) VALUES (1,?,?)")
+        sqlx::query("INSERT INTO owner (id,email,password,settings) VALUES (1,?,?,?)")
             .bind(mail)
             .bind(encoded)
+            .bind(json!({"thresholds": incidents::defaults()}).to_string())
             .execute(&app.db)
             .await?;
         if fs::remove_file(&app.setup).is_err() {
@@ -206,6 +207,7 @@ pub async fn save(State(app): State<App>, Json(mut prefs): Json<Value>) -> Resul
     {
         return Err(BAD);
     }
+    incidents::settings(&prefs)?;
     prefs.as_object_mut().ok_or(BAD)?.retain(|key, _| {
         matches!(
             key.as_str(),
@@ -225,6 +227,7 @@ pub async fn save(State(app): State<App>, Json(mut prefs): Json<Value>) -> Resul
                 | "cpu"
                 | "memory"
                 | "disk"
+                | "thresholds"
                 | "user"
         )
     });

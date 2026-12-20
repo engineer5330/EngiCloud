@@ -82,7 +82,7 @@ function Summary() {
         </span>
         <span>
           <i className="dot danger" />
-          {s.offline} {t('Offline')}
+          {s.offline} {t('No reports')}
         </span>
       </Widget>
       <Widget
@@ -91,10 +91,14 @@ function Summary() {
         value={percent(s.cpu)}
         visual={<Spark lines={[['cpu', 'var(--cpu)']]} points={points} />}
       >
-        <span className={s.delta > 0 ? 'warning' : 'success'}>
-          {s.delta > 0 ? <ArrowUp /> : <ArrowDown />}
-          {percent(Math.abs(s.delta))}
-        </span>
+        {s.delta == null ? (
+          <span>—</span>
+        ) : (
+          <span className={s.delta > 0 ? 'warning' : 'success'}>
+            {s.delta > 0 ? <ArrowUp /> : s.delta < 0 ? <ArrowDown /> : null}
+            {percent(Math.abs(s.delta))}
+          </span>
+        )}
         {t('vs last minute')}
       </Widget>
       <Widget

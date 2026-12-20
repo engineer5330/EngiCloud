@@ -1,3 +1,5 @@
+import { useConnection } from '@/stores/connection'
+import { panelVersion } from '@/services/version'
 import { useState, useEffect, type ReactNode } from 'react'
 import { Link, useNavigate, useLocation, Outlet } from '@tanstack/react-router'
 import {
@@ -242,6 +244,7 @@ function Dialogs() {
 function Sidebar({ hide }: { hide: () => void }) {
   const t = useT(),
     title = useSetting('title')
+  const connection = useConnection((s) => s.state)
   const active = (useIncidents().data ?? []).filter((e) => e.status === 'active').length
   return (
     <>
@@ -266,10 +269,10 @@ function Sidebar({ hide }: { hide: () => void }) {
         ))}
       </nav>
       <div className="side-bottom">
-        <div className="connection-status" title={t('Panel connected')}>
-          <Signal className="success" />
-          <span>{t('Connected')}</span>
-          <small>{isLive ? 'v0.2.0' : 'v0.1.0'}</small>
+        <div className="connection-status" title={t(connection)}>
+          <Signal className={connection === 'Connected' ? 'success' : 'warning'} />
+          <span>{t(connection)}</span>
+          <small>v{panelVersion}</small>
         </div>
         <Profile full />
       </div>
@@ -281,6 +284,7 @@ function Header({ show }: { show: () => void }) {
     path = useLocation().pathname,
     theme = useSetting('theme'),
     actual = useTheme()
+  const connection = useConnection((s) => s.state)
   const collapsed = useSetting('collapsed')
   const key: Key =
     links.find(([url]) => (url === '/' ? path === url : path.startsWith(url)))?.[2] ?? 'Overview'
@@ -325,9 +329,13 @@ function Header({ show }: { show: () => void }) {
             <CommandIcon /> K
           </kbd>
         </button>
-        <span className="live">
+        <span
+          className={'live core-state ' + (connection === 'Connected' ? '' : 'interrupted')}
+          title={t(connection)}
+          aria-label={t(connection)}
+        >
           <i className="dot" />
-          {t('Live')}
+          <span>{t(isLive ? connection : 'Live')}</span>
         </span>
         <div className="header-icons">
           <Notifications />
@@ -358,6 +366,7 @@ export default function Layout() {
   const collapsed = useSetting('collapsed'),
     t = useT(),
     location = useLocation()
+  const connection = useConnection((s) => s.state)
   useStream()
   useEffect(() => show(false), [location])
   useEffect(() => {
@@ -387,6 +396,11 @@ export default function Layout() {
       <div className="workspace">
         <Header show={() => show(true)} />
         <main>
+          {(connection === 'Stale data' || connection === 'Connection lost') && (
+            <div className="notice warning mb-4" role="status">
+              {t(connection)} · {t('Showing the last successful response from Core.')}
+            </div>
+          )}
           {noMotion ? (
             <div>
               <Outlet />

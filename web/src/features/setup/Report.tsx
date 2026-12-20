@@ -18,7 +18,7 @@ import { useT, type Key } from '@/locales'
 import { useSetup } from '@/hooks/data'
 import { closeDialog, openDialog } from '@/stores/dialogs'
 import { usePreferences, useSetting } from '@/stores/preferences'
-import { dateTime, duration } from '@/utils/format'
+import { dateTime } from '@/utils/format'
 import { masked } from '@/utils/metrics'
 import { isLive } from '@/services/api'
 import {
@@ -31,7 +31,16 @@ import {
   type HostFacts,
 } from '@/services/api/setup'
 import type { Server } from '@/types'
-import { problem, sameRule, stepNames, modeLabels } from './model'
+import {
+  problem,
+  sameRule,
+  stepNames,
+  modeLabels,
+  stepAdvice,
+  stepElapsed,
+  elapsedText,
+  setupDefaults,
+} from './model'
 import { DetectedRules, FirewallReview } from './Firewall'
 
 const statusText: Record<SetupJob['status'], Key> = {
@@ -61,7 +70,7 @@ function RulesSummary({ rules, sshPort }: { rules: PortRule[]; sshPort?: number 
   )
 }
 
-function Facts({ facts }: { facts: HostFacts }) {
+function Facts({ facts, preview = false }: { facts: HostFacts; preview?: boolean }) {
   const t = useT()
   const listening = (facts.listeners ?? []).filter(
     (p) => p.protocol !== 'tcp' || p.port !== facts.sshPort,
@@ -107,7 +116,7 @@ function Facts({ facts }: { facts: HostFacts }) {
           )}
         </span>
       )}
-      {facts.reboot && (
+      {preview && facts.reboot && (
         <span className="warning text-xs">{t('Reboot recommended. The server will stay online.')}</span>
       )}
     </div>
@@ -116,13 +125,14 @@ function Facts({ facts }: { facts: HostFacts }) {
 function ports(list: HostFacts['listeners']) {
   return list.map((v) => v.port + '/' + v.protocol.toUpperCase()).join(', ')
 }
-function Steps({ plan, job }: { plan: SetupPlan; job?: SetupJob }) {
+function Steps({ plan, job, now }: { plan: SetupPlan; job?: SetupJob; now?: number }) {
   const t = useT()
   return (
     <ol className="setup-steps">
       {plan.steps.map((step) => {
         const done = job?.completed.includes(step),
           current = step === job?.current
+        const ms = job && now != null ? stepElapsed(job, step, now) : undefined
         const undone =
           done && job?.problem === 'restored' && (step === 'firewall' || step === 'hardening')
         const Icon = undone
@@ -140,8 +150,11 @@ function Steps({ plan, job }: { plan: SetupPlan; job?: SetupJob }) {
             data-status={undone ? 'restoring' : done ? 'complete' : current ? job?.status : 'waiting'}
           >
             <Icon className={current && !done && job && running(job) ? 'animate-spin' : ''} />
-            {t(stepNames[step])}
-            {undone && <span className="tag">{t('Rolled back')}</span>}
+            <span className="step-name">
+              {t(stepNames[step])}
+              {undone && <span className="tag">{t('Rolled back')}</span>}
+            </span>
+            {job && <span className="step-duration mono">{ms == null ? '—' : elapsedText(ms, t)}</span>}
           </li>
         )
       })}
@@ -193,7 +206,7 @@ export function Review({
   return (
     <>
       <TargetSummary name={plan.name} target={plan.target} />
-      <Facts facts={facts} />
+      <Facts facts={facts} preview />
       <FirewallReview plan={plan} selectChoice={selectChoice} />
       {installed.length > 0 && (
         <div className="setup-section">
@@ -303,6 +316,23 @@ function Countdown({ deadline, now }: { deadline: number; now: number }) {
   )
 }
 
+function RecoveryAlert() {
+  const t = useT()
+  return (
+    <div className="setup-tip setup-recovery" role="alert">
+      <ShieldAlert />
+      <div>
+        <h3>{t('Automatic access recovery is unconfirmed')}</h3>
+        <p>{t(problem('unknown'))}</p>
+        <p>
+          {t(
+            'Check SSH, UFW and the rollback service log there. Keep the recovery snapshot until you have verified access.',
+          )}
+        </p>
+      </div>
+    </div>
+  )
+}
 function Progress({ job }: { job: SetupJob }) {
   const t = useT()
   const prefs = usePreferences((s) => s.settings)
@@ -313,7 +343,11 @@ function Progress({ job }: { job: SetupJob }) {
     const interval = window.setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(interval)
   }, [active])
-  const elapsed = duration((active ? now : job.updated) - job.started, t)
+  const elapsed = elapsedText(Math.max(0, (active ? now : job.updated) - job.started), t)
+  const unconfirmed = job.problem === 'unknown'
+  const failed = job.status === 'failed'
+  const reboot = job.rebootRequired ?? job.result?.reboot
+  const cause = job.cause ?? (job.problem === 'restored' || unconfirmed ? null : job.problem)
   const percent = Math.round((job.completed.length / job.plan.steps.length) * 100)
   const partial = job.status === 'failed' && job.completed.some((s) => s !== 'check' && s !== 'verify')
   const Icon = job.status === 'done' ? ShieldCheck : job.status === 'failed' ? ShieldAlert : Clock3
@@ -337,26 +371,49 @@ function Progress({ job }: { job: SetupJob }) {
         <div className="rail setup-rail">
           <i style={{ width: percent + '%' }} />
         </div>
-        <Steps plan={job.plan} job={job} />
+        {unconfirmed && <RecoveryAlert />}
+        {reboot && (
+          <div className="setup-tip setup-reboot">
+            <Clock3 />
+            {t(
+              'A reboot is required. Schedule it after verifying access. EngiCloud will not restart the server.',
+            )}
+          </div>
+        )}
+        <Steps plan={job.plan} job={job} now={now} />
+        {(failed || job.status === 'restoring') && (
+          <div className="setup-failure">
+            <h3>
+              {t('Failed step')} · {t(stepNames[job.current])}
+            </h3>
+            {cause && <p>{t(problem(cause))}</p>}
+            <p>{t(stepAdvice[job.current])}</p>
+            {job.problem === 'restored' && (
+              <p className="warning" role="alert">
+                {t(problem(job.problem))}
+              </p>
+            )}
+          </div>
+        )}
+        {job.status === 'running' &&
+          job.plan.steps.includes('agent') &&
+          (job.current === 'agent' || job.current === 'finish') && (
+            <p className="muted text-xs">
+              {t('Core checks several valid agent reports before completing setup.')}
+            </p>
+          )}
         {active && (
           <p className="muted text-xs">
             {t('Automatic maintenance pauses alerts during setup and rollback.')}
           </p>
         )}
-        {job.cause && job.cause !== job.problem && <p>{t(problem(job.cause))}</p>}
-        {active && job.restoreBy ? (
+        {active && job.restoreBy && (
           <p className="warning">
             {t('Rollback deadline')} · {dateTime(job.restoreBy, prefs, 'time')}
             <Countdown deadline={job.restoreBy} now={now} />
           </p>
-        ) : (
-          job.problem && (
-            <p className="warning" role="alert">
-              {t(problem(job.problem))}
-            </p>
-          )
         )}
-        {partial && job.problem !== 'restored' && (
+        {partial && job.problem !== 'restored' && !unconfirmed && (
           <p className="muted text-xs">
             {t('Completed changes remain in place. Recheck the server before retrying.')}
           </p>
@@ -402,7 +459,7 @@ export function Report({ id, serverId }: { id: string; serverId?: string }) {
         <div className="actions wrap">
           <Button onClick={closeDialog}>{t('Close')}</Button>
           {job?.status === 'failed' && (
-            <Button onClick={() => openDialog({ type: 'setup', retry: job })}>
+            <Button onClick={() => openDialog({ type: 'setup', retry: setupDefaults(job) })}>
               {t('Recheck and retry')}
             </Button>
           )}
@@ -448,7 +505,7 @@ export function SetupHistory({ server }: { server?: Server }) {
             <Button
               size="sm"
               disabled={active || !setup.data?.available}
-              onClick={() => openDialog({ type: 'setup', server, retry: done })}
+              onClick={() => openDialog({ type: 'setup', server, retry: setupDefaults(done) })}
             >
               {t('Set up via SSH')}
             </Button>
@@ -491,13 +548,20 @@ export function AccessRules({ server }: { server: Server }) {
         <h2>{t('Access rules')}</h2>
         <Button
           disabled={!setup.data?.available || jobs.some(running)}
-          onClick={() => openDialog({ type: 'setup', server, retry: job, firewallOnly: true })}
+          onClick={() =>
+            openDialog({ type: 'setup', server, retry: setupDefaults(job), firewallOnly: true })
+          }
         >
           {t('Manage UFW')}
         </Button>
       </div>
-      {jobs[0]?.status === 'failed' && jobs[0].problem !== 'restored' && (
-        <p className="warning">{t('Last setup failed. Recheck the current firewall over SSH.')}</p>
+      {jobs[0]?.problem === 'unknown' ? (
+        <RecoveryAlert />
+      ) : (
+        jobs[0]?.status === 'failed' &&
+        jobs[0].problem !== 'restored' && (
+          <p className="warning">{t('Last setup failed. Recheck the current firewall over SSH.')}</p>
+        )
       )}
       {facts && job ? (
         <>

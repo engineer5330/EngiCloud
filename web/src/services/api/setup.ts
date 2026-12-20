@@ -146,6 +146,8 @@ export interface SetupJob {
   status: 'running' | 'restoring' | 'done' | 'failed'
   current: SetupStep
   completed: SetupStep[]
+  durations?: Partial<Record<SetupStep, number>>
+  rebootRequired?: boolean
   problem: string | null
   cause?: string
   started: number
@@ -158,7 +160,13 @@ export interface SetupService {
   list(server?: string): Promise<{
     available: boolean
     jobs: SetupJob[]
-    examples?: { ip: string; release: string; rollback?: boolean; existingUfw?: boolean }[]
+    examples?: {
+      ip: string
+      release: string
+      rollback?: boolean
+      unconfirmed?: boolean
+      existingUfw?: boolean
+    }[]
   }>
   key(target: SshTarget, password: string): Promise<HostCheck>
   preview(input: PreviewRequest): Promise<SetupPlan>

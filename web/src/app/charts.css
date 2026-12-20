@@ -1,0 +1,114 @@
+.metric-chart {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+.metric-chart .chart-head {
+  margin-bottom: 8px;
+}
+.metric-stats {
+  font-size: 12px;
+  margin-top: 9px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.metric-stats th {
+  font-weight: 480;
+}
+.metric-stats thead {
+  color: var(--secondary);
+  font-size: 11px;
+}
+.metric-stats th:first-child {
+  text-align: left;
+  width: 30%;
+}
+.metric-stats td,
+.metric-stats th {
+  overflow-wrap: anywhere;
+  padding-block: 4px;
+}
+.metric-stats td {
+  font: 12px var(--mono);
+  letter-spacing: -0.04em;
+}
+.metric-stats tbody tr {
+  border-top: 1px solid var(--line);
+}
+.metric-stats tbody :is(span, button) {
+  display: inline-flex;
+  align-items: center;
+  text-align: left;
+  gap: 7px;
+  min-height: 22px;
+}
+.metric-stats [aria-pressed='false'] {
+  color: var(--secondary);
+  text-decoration: line-through;
+}
+@container (max-width: 430px) {
+  .metric-stats :is(thead, tbody) {
+    display: block;
+  }
+  .metric-stats tr {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0 4px;
+  }
+  .metric-stats thead tr {
+    grid-template-columns: auto repeat(4, minmax(0, 1fr));
+  }
+  .metric-stats th:first-child {
+    width: auto;
+  }
+  .metric-stats tbody th {
+    grid-column: 1 / -1;
+    padding: 3px 0 0;
+  }
+  .metric-stats td {
+    font-size: 11px;
+  }
+}
+.details .chart-resource {
+  color: var(--secondary);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.details .chart-resource select {
+  max-width: min(100%, 24rem);
+}
+.details .table-shell {
+  overflow-x: auto;
+}
+.details .data-table td,
+.details .widget .foot {
+  overflow-wrap: anywhere;
+}
+.incident-chart {
+  color: var(--warning);
+  font-size: 13px;
+  justify-content: space-between;
+}
+.quota-figures {
+  font-size: 13px;
+}
+.quota-figures > div {
+  padding-block: 6px;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+.quota-figures dt {
+  color: var(--secondary);
+}
+.quota-figures dd {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.details .metric-chart {
+  scroll-margin-top: calc(var(--bar) + 85px);
+}

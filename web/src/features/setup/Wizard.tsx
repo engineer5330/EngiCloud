@@ -4,14 +4,7 @@ import { Field, Modal, Select, Submit } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { useT, type Key } from '@/locales'
 import { isLive, services } from '@/services/api'
-import type {
-  FirewallChoice,
-  HostCheck,
-  SetupJob,
-  SetupPlan,
-  SshTarget,
-  SetupProfile,
-} from '@/services/api/setup'
+import type { FirewallChoice, HostCheck, SetupPlan, SshTarget, SetupProfile } from '@/services/api/setup'
 import type { Server, ServerInfo } from '@/types'
 import { useSetting } from '@/stores/preferences'
 import { closeDialog, openDialog } from '@/stores/dialogs'
@@ -21,12 +14,12 @@ import { InfoFields } from '../servers/forms'
 import { clean, useNameCheck } from '../servers/info'
 import { Profile } from './Profile'
 import { Review, TargetSummary } from './Report'
-import { cleanProfile, standard, validRules, problem } from './model'
+import { type SetupDefaults, cleanProfile, standard, validRules, problem } from './model'
 
 interface Props {
   initial?: ServerInfo
   server?: Server
-  retry?: SetupJob
+  retry?: SetupDefaults
   firewallOnly?: boolean
 }
 const labels = ['Connection', 'Configuration', 'Access', 'Review'] as const
@@ -37,8 +30,7 @@ export function Wizard({ initial, server, retry, firewallOnly = false }: Props) 
     validName = useNameCheck(),
     privacy = useSetting('privacy')
   const setup = useSetup(server?.id)
-  const prior = retry?.plan
-  const serverId = server?.id ?? prior?.serverId ?? undefined
+  const serverId = server?.id ?? retry?.serverId ?? undefined
   const [step, go] = useState(0)
   const [info, edit] = useState<ServerInfo>(
     () =>
@@ -52,12 +44,12 @@ export function Wizard({ initial, server, retry, firewallOnly = false }: Props) 
         description: '',
         os: '',
         arch: '',
-        ...prior?.info,
+        ...retry?.info,
       },
   )
   const [target, editTarget] = useState<SshTarget>(
     () =>
-      prior?.target ?? {
+      retry?.target ?? {
         ip: server?.ip ?? '',
         port: 22,
         user: isLive ? 'root' : 'ubuntu',
@@ -68,8 +60,8 @@ export function Wizard({ initial, server, retry, firewallOnly = false }: Props) 
   const ip = target.ip || examples[0]?.ip || ''
   const [profile, change] = useState<SetupProfile>(() =>
     firewallOnly
-      ? { ...standard, updates: false, docker: false, rules: retry?.result?.rules ?? [] }
-      : { ...(prior?.profile ?? standard), disablePassword: false, disableRoot: false },
+      ? { ...standard, updates: false, docker: false, rules: retry?.rules ?? [] }
+      : (retry?.profile ?? standard),
   )
   const [check, setCheck] = useState<HostCheck>()
   const [plan, setPlan] = useState<SetupPlan>()
@@ -280,6 +272,16 @@ export function Wizard({ initial, server, retry, firewallOnly = false }: Props) 
           )}
           {step === 0 && (
             <>
+              {retry?.failed && (
+                <div className="setup-tip">
+                  <ShieldAlert />
+                  {t(
+                    retry.unconfirmed
+                      ? 'First confirm access through the provider console. Verify the host fingerprint, sign in and review a new plan.'
+                      : 'Verify the host fingerprint and sign in again. Core will inspect the server before you approve a new plan.',
+                  )}
+                </div>
+              )}
               {!serverId ? (
                 <InfoFields setup value={info} change={(p) => edit({ ...info, ...p })} />
               ) : (
@@ -311,11 +313,13 @@ export function Wizard({ initial, server, retry, firewallOnly = false }: Props) 
                           v.ip,
                           masked(v.ip, privacy) +
                             ' · ' +
-                            (v.rollback
-                              ? t('Test rollback')
-                              : v.existingUfw
-                                ? t('Existing UFW rules')
-                                : v.release),
+                            (v.unconfirmed
+                              ? t('Test unconfirmed recovery')
+                              : v.rollback
+                                ? t('Test rollback')
+                                : v.existingUfw
+                                  ? t('Existing UFW rules')
+                                  : v.release),
                         ])}
                         onChange={(e) => patch({ ip: e.target.value })}
                       />

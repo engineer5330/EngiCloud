@@ -2,12 +2,14 @@
 
 from pathlib import Path
 import io
+import os
 import re
 import shlex
 import subprocess
 import sys
 import tarfile
 
+import install_runtime
 import settings
 
 HERE = Path(__file__).resolve().parent
@@ -35,6 +37,10 @@ def main():
     domain = settings.domain()
     host = settings.name('ENGICLOUD_SSH_TARGET')
     network = settings.name('ENGICLOUD_PROXY_NETWORK')
+    try:
+        install_runtime.verify_agents(path)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     fields = {'ENGICLOUD_DOMAIN': domain}
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w:gz', format=tarfile.USTAR_FORMAT) as archive:
@@ -47,7 +53,11 @@ def main():
         add_template(archive, HERE / 'compose.yaml', 'compose.yaml',
                      dict(fields, ENGICLOUD_PROXY_NETWORK=network))
     remote = (HERE / 'install_runtime.py').read_text()
-    command = shlex.join(['python3', '-c', remote, revision, domain])
+    args = ['python3', '-c', remote, revision, domain]
+    timeout = os.environ.get('ENGICLOUD_MIGRATION_TIMEOUT_SECONDS')
+    if timeout is not None:
+        args.append(str(install_runtime.migration_timeout(timeout)))
+    command = shlex.join(args)
     subprocess.run(['ssh', '-o', 'ConnectTimeout=20', host, command], input=buf.getvalue(), check=True)
 
 

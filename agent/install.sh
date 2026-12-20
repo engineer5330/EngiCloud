@@ -1,6 +1,7 @@
 #!/bin/sh
 # Rendered with the release's agent digests by deploy/runtime.sh.
 set -eu
+umask 077
 base=https://@ENGICLOUD_DOMAIN@/projects/engicloud
 case "$base" in *@*) echo 'Installer requires deployment configuration' >&2; exit 1 ;; esac
 test "$(id -u)" = 0 || { echo 'Run as root' >&2; exit 1; }
@@ -12,19 +13,62 @@ case "$(uname -m)" in
   aarch64|arm64) arch=aarch64; digest=@ARM64@ ;;
   *) echo 'Supported architectures: x86_64, aarch64' >&2; exit 1 ;;
 esac
+exec 9>/run/engicloud-agent-install.lock
+flock -n 9 || { echo 'Installation already in progress' >&2; exit 1; }
+service=engicloud-agent.service
 unit=/etc/systemd/system/engicloud-agent.service
 bin=/usr/local/bin/engicloud-agent
 dir=/etc/engicloud-agent
-if [ -e "$dir/key" ] || [ -e "$unit" ] || [ -e "$bin" ]; then
-  echo 'EngiCloud Agent is already installed. Refusing to replace it.' >&2
+upgrade=no
+active=no
+if [ "$#" = 1 ] && [ "$1" = --upgrade ]; then
+  upgrade=yes
+  # Never attach an existing credential to another installation or API.
+  if ! { [ -d "$dir" ] && [ ! -L "$dir" ] &&
+    [ -f "$dir/key" ] && [ ! -L "$dir/key" ] &&
+    [ -f "$unit" ] && [ ! -L "$unit" ] && [ -x "$bin" ] && [ ! -L "$bin" ] &&
+    [ "$(stat -c %u:%a "$dir/key")" = 0:600 ] &&
+    awk 'NR!=1 || length!=64 || /[^a-fA-F0-9]/ {exit 1} END {if (NR!=1) exit 1}' "$dir/key" &&
+    grep -Fxq "ExecStart=$bin run $base/api/v1" "$unit" &&
+    grep -Fxq "LoadCredential=key:$dir/key" "$unit"; }; then
+    echo 'Missing or conflicting service identity. Installation unchanged.' >&2
+    exit 1
+  fi
+  if systemctl is-active --quiet "$service"; then active=yes; fi
+elif [ "$#" != 0 ]; then
+  echo 'Usage: install.sh [--upgrade]' >&2
+  exit 1
+elif [ -L "$dir" ] || [ -e "$dir/key" ] || [ -L "$dir/key" ] ||
+     [ -e "$unit" ] || [ -L "$unit" ] || [ -e "$bin" ] || [ -L "$bin" ]; then
+  echo 'Existing or partial installation. Verify ownership before using --upgrade.' >&2
   exit 1
 fi
-umask 077
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-curl -fsS --max-time 90 "$base/install/engicloud-agent-$arch" -o "$work/agent"
+
+# Each rename stays on its destination filesystem, including on a separate /usr.
+work=$(mktemp -d "$(dirname "$bin")/.engicloud.XXXXXX")
+units=
+rollback=no
+cleanup() {
+  result=$?
+  trap - EXIT
+  if [ "$rollback" = yes ]; then
+    echo 'Upgrade failed. Restoring previous service.' >&2
+    mv -f "$work/old" "$bin"
+    mv -f "$units/old" "$unit"
+    systemctl daemon-reload
+    if [ "$active" = yes ]; then systemctl restart "$service"; fi
+  fi
+  rm -rf "$work"
+  if [ -n "$units" ]; then rm -rf "$units"; fi
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+units=$(mktemp -d "$(dirname "$unit")/.engicloud.XXXXXX")
+curl --proto '=https' -fsS --max-time 90 "$base/install/engicloud-agent-$arch" -o "$work/agent"
 printf '%s  %s\n' "$digest" "$work/agent" | sha256sum -c - >/dev/null
-cat > "$work/unit" <<UNIT
+chmod 0755 "$work/agent"
+cat > "$units/new" <<UNIT
 [Unit]
 Description=EngiCloud Agent
 After=network-online.target
@@ -32,6 +76,8 @@ Wants=network-online.target
 
 [Service]
 DynamicUser=yes
+StateDirectory=engicloud-agent
+StateDirectoryMode=0700
 LoadCredential=key:$dir/key
 ExecStart=$bin run $base/api/v1
 Restart=on-failure
@@ -49,19 +95,34 @@ CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
+MemoryMax=96M
 UMask=0077
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-install -d -m 0700 "$dir"
-install -m 0755 "$work/agent" "$bin"
-if ! "$bin" enroll "$base/api/v1" >"$work/key"; then
-  rm -f "$bin"
-  exit 1
+chmod 0644 "$units/new"
+if [ "$upgrade" = yes ]; then
+  "$work/agent" check "$base/api/v1"
+  cp -p "$bin" "$work/old"
+  cp -p "$unit" "$units/old"
+  rollback=yes
+else
+  install -d -m 0700 "$dir"
+  # enroll exclusively creates the credential; no key on stdout or in argv.
+  if ! "$work/agent" enroll "$base/api/v1" "$dir/key"; then
+    if [ -f "$dir/key" ] && [ ! -s "$dir/key" ]; then rm -f "$dir/key"; fi
+    exit 1
+  fi
 fi
-install -m 0600 "$work/key" "$dir/key"
-install -m 0644 "$work/unit" "$unit"
+mv -f "$work/agent" "$bin"
+mv -f "$units/new" "$unit"
 systemctl daemon-reload
-systemctl enable --now engicloud-agent.service
-systemctl is-active engicloud-agent.service
+if [ "$upgrade" = no ]; then
+  systemctl enable --now "$service"
+  systemctl is-active --quiet "$service"
+elif [ "$active" = yes ]; then
+  systemctl restart "$service"
+  systemctl is-active --quiet "$service"
+fi
+rollback=no
