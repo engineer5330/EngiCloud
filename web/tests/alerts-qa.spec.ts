@@ -126,23 +126,28 @@ test('email and webhook simulation validates forms, queues a test and confirms d
 test('overview saves optional blocks and opens recent incidents', async ({ page }, info) => {
   await page.goto('/')
   const chart = page.locator('.response-widget')
+  const customize = button(page, 'Customize overview')
+  const toggleResponseChart = async () => {
+    await customize.press('Enter')
+    await page.getByRole('menuitem', { name: 'Response time' }).press('Enter')
+    // Focus returns to the menu trigger and can scroll a lazy chart out of view.
+    await expect(customize).toBeFocused()
+  }
   const expectResponseChart = async () => {
     await expect(chart.locator('.metric-stats')).toContainText('Min')
     await chart.locator('.metric-chart .plot').scrollIntoViewIfNeeded()
+    await expect(chart.locator('.metric-chart')).toBeInViewport()
     await expect(chart.locator('canvas').first()).toBeVisible()
   }
   await chart.getByLabel('Monitor', { exact: true }).selectOption('gateway')
   await expectResponseChart()
-  const customize = button(page, 'Customize overview')
-  await customize.press('Enter')
-  await page.getByRole('menuitem', { name: 'Response time' }).press('Enter')
+  await toggleResponseChart()
   await expect(chart).toHaveCount(0)
   await page.reload()
   const recent = page.locator('.recent-incidents')
   await expect(recent).toBeVisible()
   await expect(chart).toHaveCount(0)
-  await customize.press('Enter')
-  await page.getByRole('menuitem', { name: 'Response time' }).press('Enter')
+  await toggleResponseChart()
   await expectResponseChart()
   await recent.locator('.setting-row').first().press('Enter')
   await expect(page.getByRole('dialog').locator('.incident-log')).toBeVisible()
