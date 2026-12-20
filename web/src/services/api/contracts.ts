@@ -1,6 +1,13 @@
+import type { MonitorApi } from './monitors'
+import type { UnitApi } from './services'
+import type { MaintenanceApi } from './maintenance'
+import type { NotificationApi } from './notifications'
+export type Request = <T = void>(path: string, method?: string, data?: unknown) => Promise<T>
 import type { SetupService } from './setup'
 import type {
   Incident,
+  IncidentStats,
+  TimelineEntry,
   Availability,
   EventFilters,
   Diagnostics,
@@ -34,12 +41,20 @@ export interface MetricsService {
   diagnostics(): Promise<Diagnostics>
   history(range: Range, id?: string, end?: number, resource?: string): Promise<Series[]>
   traffic(id: string): Promise<TrafficReport>
-  subscribe(interval: number, onUpdate: () => void, onStatus?: (value: Connection) => void): () => void
+  subscribe(
+    interval: number,
+    onUpdate: () => void,
+    onStatus?: (value: Connection) => void,
+    onChange?: (topic: string, id: string) => void,
+  ): () => void
 }
 export interface IncidentService {
   page(filters: EventFilters): Promise<{ items: Incident[]; total: number }>
   availability(id?: string, days?: number): Promise<Availability>
   list(): Promise<Incident[]>
+  stats(): Promise<IncidentStats>
+  timeline(id: string): Promise<TimelineEntry[]>
+  comment(id: string, comment: string): Promise<void>
   acknowledge(id: string): Promise<void>
 }
 export interface SettingsService {
@@ -55,6 +70,10 @@ export interface AuthService {
   changePassword(password: string, currentPassword: string): Promise<void>
 }
 export interface Services {
+  notifications: NotificationApi
+  monitors: MonitorApi
+  units: UnitApi
+  maintenance: MaintenanceApi
   setup: SetupService
   servers: ServerService
   metrics: MetricsService

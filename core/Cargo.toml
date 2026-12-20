@@ -17,11 +17,24 @@ sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runti
 chrono = "0.4"
 chrono-tz = "0.10"
 russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm", "key-rsa"] }
-zeroize = { version = "1", features = ["serde"] }
+zeroize = { version = "1", features = ["serde", "derive"] }
 rusqlite = { version = "0.32.1", features = ["backup"] }
 nix = { version = "0.30", features = ["fs"] }
 futures-util = { version = "0.3", default-features = false }
 
+ring = "0.17"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+hickory-resolver = "0.24"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+x509-parser = "0.18"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1-rustls-tls"] }
+
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
+rcgen = "0.13"

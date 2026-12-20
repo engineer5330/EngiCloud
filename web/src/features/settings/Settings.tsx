@@ -1,3 +1,5 @@
+import { zones } from '@/utils/schedule'
+import { ChannelSettings } from '@/features/notifications'
 import { ThresholdFields } from './Thresholds'
 import Diagnostics from './Diagnostics'
 import { panelVersion } from '@/services/version'
@@ -36,13 +38,6 @@ const sections = [
   ['diagnostics', 'Core diagnostics', Activity],
   ['about', 'About', Info],
 ] as const
-const zones = Array.from(
-  new Set([
-    'UTC',
-    Intl.DateTimeFormat().resolvedOptions().timeZone,
-    ...Intl.supportedValuesOf('timeZone'),
-  ]),
-)
 type Toggle = {
   [K in keyof Preferences]-?: Preferences[K] extends boolean ? K : never
 }[keyof Preferences]
@@ -189,11 +184,6 @@ function Notifications() {
   const prefs = usePreferences((s) => s.settings),
     t = useT()
   const [form, set] = useState(prefs)
-  const channels = [
-    prefs.telegram ? 'Telegram' : '',
-    prefs.emailAlerts ? t('Email') : '',
-    prefs.webhook ? t('Webhooks') : '',
-  ].filter(Boolean)
   async function save(e: FormEvent) {
     e.preventDefault()
     const { thresholds, delay } = form
@@ -212,27 +202,7 @@ function Notifications() {
   }
   return (
     <>
-      {isLive ? (
-        <p className="notice">{t('Notifications appear in the dashboard.')}</p>
-      ) : (
-        <Section label="Delivery channels">
-          <p className="notice">{t('Demo only. No messages are sent.')}</p>
-          <ToggleRow name="telegram" label="Telegram" />
-          <ToggleRow name="emailAlerts" label="Email" />
-          <ToggleRow name="webhook" label="Webhooks" />
-          <Button
-            className="self-start"
-            onClick={() =>
-              channels.length
-                ? toast(t('Demo notification'), { description: channels.join(' · ') })
-                : toast.info(t('Enable a channel to test delivery.'))
-            }
-          >
-            <Bell />
-            {t('Test notification')}
-          </Button>
-        </Section>
-      )}
+      <ChannelSettings />
       <Section label="Thresholds">
         <form className="stack" onSubmit={save}>
           <ThresholdFields

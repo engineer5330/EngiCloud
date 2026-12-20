@@ -20,3 +20,23 @@ for field, arch in [('@AMD64@', 'x86_64'), ('@ARM64@', 'aarch64')]:
 PY
 sh -n "$out/downloads/install.sh"
 git rev-parse HEAD > "$out/revision.txt"
+# Exercise the same archive, templates and size limit as the target host,
+# including the longest supported operator settings. Never call SSH here.
+python3 -B - "$out" <<'PY'
+import io, os, pathlib, subprocess, sys, tempfile
+sys.path.insert(0, 'deploy')
+import install_runtime, runtime
+
+directory = pathlib.Path(sys.argv[1])
+for name, machine in [('engicloud-core', 'Advanced Micro Devices X86-64'),
+                      ('downloads/engicloud-agent-x86_64', 'Advanced Micro Devices X86-64'),
+                      ('downloads/engicloud-agent-aarch64', 'AArch64')]:
+    metadata = subprocess.check_output(['readelf', '-hWl', directory / name],
+                                       env=dict(os.environ, LC_ALL='C'), text=True)
+    if machine not in metadata or 'INTERP' in metadata:
+        raise SystemExit(f'Wrong architecture or dynamic interpreter in {name}')
+data = runtime.create_archive(directory, 'a' * 253, 'b' * 128)
+with tempfile.TemporaryDirectory() as stage:
+    install_runtime.unpack(io.BytesIO(data), pathlib.Path(stage),
+                           (directory / 'revision.txt').read_text().strip())
+PY

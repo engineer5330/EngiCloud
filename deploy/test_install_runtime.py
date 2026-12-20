@@ -17,10 +17,21 @@ import install_runtime
 class RuntimeArchiveTest(unittest.TestCase):
     revision = "a" * 40
 
+    def make_schema40(self, db, path):
+        key = path.with_name('instance.key')
+        key.write_bytes(bytes(range(32)))
+        key.chmod(0o600)
+        db.executescript('PRAGMA user_version=40; CREATE TABLE instance_key (fingerprint TEXT)')
+        db.execute('INSERT INTO instance_key VALUES (?)', (hashlib.sha256(key.read_bytes()).hexdigest(),))
+        db.commit()
+        return key
+
     def test_excludes_deployment_host_ipv4_and_ipv6(self):
         interfaces = b'[{"addr_info":[{"local":"192.0.2.2"},{"local":"2001:db8:0:0::1"}]}]'
         with patch.object(install_runtime.subprocess, 'check_output', return_value=interfaces):
             self.assertEqual(install_runtime.host_addresses(), ['192.0.2.2', '2001:db8::1'])
+        with patch.object(subprocess, 'check_output', return_value=b'[]'), self.assertRaises(ValueError):
+            install_runtime.host_addresses()
 
     def test_worker_check_does_not_trust_a_stale_socket(self):
         with patch.object(install_runtime.socket, 'socket') as factory:
@@ -43,9 +54,58 @@ class RuntimeArchiveTest(unittest.TestCase):
                 self.assertEqual(install_runtime.database_version(path), 0)
                 db.execute('PRAGMA user_version=31')
                 self.assertEqual(install_runtime.database_version(path), 31)
-                db.execute('PRAGMA user_version=32')
-                with self.assertRaises(ValueError):
-                    install_runtime.database_version(path)
+                self.make_schema40(db, path)
+                self.assertEqual(install_runtime.database_version(path), 40)
+                for unsupported in (32, 41):
+                    db.execute(f'PRAGMA user_version={unsupported}')
+                    with self.assertRaises(ValueError):
+                        install_runtime.database_version(path)
+
+    def test_schema40_requires_its_private_key_even_for_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / 'core.sqlite3'
+            (root / 'schema-version').write_text('40')
+            with closing(sqlite3.connect(path)) as db:
+                db.execute('CREATE TABLE servers (id TEXT)')
+                key = self.make_schema40(db, path)
+                self.assertTrue(install_runtime.can_restart(root, path))
+                key.chmod(0o640)
+                self.assertFalse(install_runtime.can_restart(root, path))
+                key.chmod(0o600)
+                key.write_bytes(bytes(32))
+                self.assertFalse(install_runtime.can_restart(root, path))
+                moved = key.rename(root / 'lost')
+                self.assertFalse(install_runtime.can_restart(root, path))
+                moved.write_bytes(bytes(range(32)))
+                key.symlink_to(moved)
+                self.assertFalse(install_runtime.can_restart(root, path))
+
+    def test_incomplete_existing_instance_stops_before_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / 'runtime'
+            release = base / 'releases/previous'
+            release.mkdir(parents=True)
+            (base / 'current').symlink_to(release)
+            for name in install_runtime.CONFIGS:
+                (root / name).write_text('previous')
+            path = root / 'private/core.sqlite3'
+            with patch.multiple(install_runtime, ROOT=root, BASE=base,
+                                host_addresses=lambda: ['192.0.2.2']), \
+                    patch.object(install_runtime.os, 'chdir'), patch.object(install_runtime.os, 'umask'), \
+                    patch.object(subprocess, 'run') as command:
+                with self.assertRaisesRegex(ValueError, 'no usable database'):
+                    install_runtime.deploy(self.revision)
+                self.assertFalse(path.exists())
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute('CREATE TABLE servers (id TEXT)')
+                    key = self.make_schema40(db, path)
+                key.write_bytes(bytes(32))
+                with self.assertRaisesRegex(ValueError, 'does not match'):
+                    install_runtime.deploy(self.revision)
+                command.assert_not_called()
+            self.assertEqual((base / 'current').resolve(), release)
 
     @patch.object(sys, 'argv', ['install_runtime.py', revision, 'panel.example.org'])
     @patch.object(install_runtime, 'worker_ready', return_value=True)
@@ -119,19 +179,27 @@ class RuntimeArchiveTest(unittest.TestCase):
                 self.assertEqual(wait, 0)
                 self.assertFalse((stage / 'schema-version').exists())
                 with closing(sqlite3.connect(path)) as db:
-                    db.executescript('CREATE TABLE servers (id TEXT); PRAGMA user_version=31')
+                    db.execute('CREATE TABLE servers (id TEXT)')
+                    self.make_schema40(db, path)
 
-            with patch.multiple(install_runtime, ROOT=root, BASE=base, host_addresses=lambda: [],
+            with patch.multiple(install_runtime, ROOT=root, BASE=base,
+                                host_addresses=lambda: ['192.0.2.2', '2001:db8::1'],
                                 check=finish), \
                     patch.object(sys, 'stdin', SimpleNamespace(buffer=self.payload())), \
                     patch.object(install_runtime.os, 'chdir'), patch.object(install_runtime.os, 'umask'), \
                     patch.object(subprocess, 'run'):
                 install_runtime.deploy(self.revision)
             self.assertTrue(install_runtime.can_restart(base / 'current', path))
+            self.assertEqual((base / 'current/schema-version').read_text(), '40')
+            addresses = root / 'ssh-ipc/host-addresses'
+            self.assertEqual(addresses.read_text(), '192.0.2.2,2001:db8::1')
+            self.assertEqual(addresses.stat().st_mode & 0o777, 0o600)
 
     def test_failed_upgrade_rolls_back_only_runtime(self):
-        for before, after, marked, restart in [(0, 31, False, False), (31, 31, False, False),
-                                               (0, 0, False, True), (31, 31, True, True)]:
+        for before, after, marked, restart in [
+                (0, 0, None, True), (0, 0, 31, False), (0, 31, None, False), (0, 40, None, False),
+                (31, 31, None, False), (31, 31, 31, True), (31, 40, 31, False),
+                (40, 40, 31, False), (40, 40, None, False), (40, 40, 40, True)]:
             with self.subTest(before=before, after=after, marked=marked):
                 self.check_rollback(before, after, marked, restart)
 
@@ -142,7 +210,7 @@ class RuntimeArchiveTest(unittest.TestCase):
             old = base / 'releases/previous'
             old.mkdir(parents=True)
             if marked:
-                (old / 'schema-version').write_text('31')
+                (old / 'schema-version').write_text(str(marked))
             (base / 'current').symlink_to(old)
             for name in install_runtime.CONFIGS:
                 (root / name).write_text('old ssh-worker:')
@@ -154,11 +222,15 @@ class RuntimeArchiveTest(unittest.TestCase):
             with closing(sqlite3.connect(path)) as db:
                 db.execute('CREATE TABLE servers (id TEXT)')
                 db.execute(f'PRAGMA user_version={before}')
+                if before == 40:
+                    self.make_schema40(db, path)
 
             def fail_after_migration(stage, wait):
-                self.assertEqual(wait, 120 if before == 0 else 0)
+                self.assertEqual(wait, 120 if before < 40 else 0)
                 self.assertEqual((base / 'current').resolve(), stage)
                 with closing(sqlite3.connect(path)) as db:
+                    if before < 40 and after == 40:
+                        self.make_schema40(db, path)
                     db.executescript(f"PRAGMA user_version={after}; INSERT INTO servers VALUES ('kept')")
                 raise RuntimeError('failed check')
 
@@ -189,6 +261,8 @@ class RuntimeArchiveTest(unittest.TestCase):
                 self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (after,))
                 self.assertEqual(db.execute('SELECT id FROM servers').fetchone(), ('kept',))
             self.assertEqual(snapshot.read_bytes(), b'untouched')
+            if after == 40:
+                self.assertEqual((root / 'private/instance.key').read_bytes(), bytes(range(32)))
 
     def test_rollback_requires_a_readable_database(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,3 +280,8 @@ class RuntimeArchiveTest(unittest.TestCase):
                                (self.payload(), "b" * 40)]:
             with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
                 install_runtime.unpack(data, Path(directory), revision)
+
+    def test_archive_size_limit(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(install_runtime, 'MAX_RUNTIME_BYTES', 1), self.assertRaises(ValueError):
+            install_runtime.unpack(self.payload(), Path(directory), self.revision)

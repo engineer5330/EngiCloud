@@ -1,17 +1,19 @@
 import { useState } from 'react'
 import { useNavigate, useSearch, Link } from '@tanstack/react-router'
 import { Check, ChevronRight } from 'lucide-react'
+import { useMonitors } from '@/hooks/monitoring'
+import { EventTimeline, Statistics } from './Timeline'
 import { useServers, useMetrics, client } from '@/hooks/data'
 import { usePreferences } from '@/stores/preferences'
 import { useT, type Key } from '@/locales'
 import { eventTypes, type Incident, type Server } from '@/types'
 import { dateTime, duration, number, calendarBoundary } from '@/utils/format'
 import { Button } from '@/components/ui/button'
-import { Modal, Select, SearchBox, Empty, Tip, Skeleton } from '@/components/ui'
+import { Field, Modal, Select, SearchBox, Empty, Tip, Skeleton } from '@/components/ui'
 import { Pairs } from '@/components/ui/DataTable'
 import { services } from '@/services/api'
 import { reportError } from '@/utils/actions'
-import { describe, matchingTypes, events, eventStates, severities } from './events'
+import { sources, valueUnit, describe, matchingTypes, events, eventStates, severities } from './events'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 
 function Availability({ host }: { host: string }) {
@@ -84,7 +86,7 @@ function Details({
   close,
 }: {
   event: Incident
-  server: Server
+  server?: Server
   now: number
   close: () => void
 }) {
@@ -105,15 +107,20 @@ function Details({
         <Pairs
           pairs={[
             [
-              'Server',
-              <Link className="accent" to="/servers/$id" params={{ id: server.id }}>
-                {server.name}
-              </Link>,
+              sources[event.source ?? 'server'] ?? 'Resource',
+              event.monitorId ? (
+                <Link className="accent" to="/monitors/$id" params={{ id: event.monitorId }}>
+                  {event.label ?? t('Monitor')}
+                </Link>
+              ) : server ? (
+                <Link className="accent" to="/servers/$id" params={{ id: server.id }}>
+                  {server.name}
+                </Link>
+              ) : (
+                (event.label ?? t('Core'))
+              ),
             ],
-            [
-              'Peak value',
-              event.peak == null ? '—' : number(event.peak) + (event.type === 'oom' ? '' : '%'),
-            ],
+            ['Peak value', event.peak == null ? '—' : number(event.peak) + valueUnit(event.type, t)],
             ['Status', <State event={event} />],
             ['Severity', t(severities[event.severity])],
             ['Started at', dateTime(event.started, prefs)],
@@ -121,15 +128,33 @@ function Details({
           ]}
         />
         <div className="actions">
-          <Button asChild>
-            <Link
-              to="/servers/$id"
-              params={{ id: server.id }}
-              search={{ at: event.started, metric: event.type, resource: event.resource }}
-            >
-              {t('View chart')}
-            </Link>
-          </Button>
+          {event.monitorId ? (
+            <Button asChild>
+              <Link
+                to="/monitors/$id"
+                params={{ id: event.monitorId }}
+                search={{ section: 'response', at: event.started }}
+              >
+                {t('View chart')}
+              </Link>
+            </Button>
+          ) : (
+            server && (
+              <Button asChild>
+                <Link
+                  to="/servers/$id"
+                  params={{ id: server.id }}
+                  search={
+                    event.source === 'service'
+                      ? { metric: 'service', resource: event.resource }
+                      : { at: event.started, metric: event.type, resource: event.resource }
+                  }
+                >
+                  {t(event.source === 'service' ? 'Service history' : 'View chart')}
+                </Link>
+              </Button>
+            )
+          )}
           <Button onClick={close}>{t('Close')}</Button>
           {event.status === 'active' && (
             <Button variant="default" onClick={acknowledge}>
@@ -138,13 +163,17 @@ function Details({
             </Button>
           )}
         </div>
+        <EventTimeline key={event.id} event={event} />
       </div>
     </Modal>
   )
 }
-const headers: Key[] = ['Severity', 'Server', 'Description', 'Started at', 'Duration', 'Status']
+const headers: Key[] = ['Severity', 'Resource', 'Description', 'Started at', 'Duration', 'Status']
 export default function Incidents() {
   const { data: servers } = useServers()
+  const { data: monitors = [] } = useMonitors()
+  const [source, setSource] = useState(''),
+    [monitor, setMonitor] = useState('')
   const now = useMetrics().dataUpdatedAt || Date.now()
   const { incident } = useSearch({ from: '/layout/incidents' }),
     nav = useNavigate()
@@ -164,6 +193,8 @@ export default function Incidents() {
     page,
     limit,
     server: host,
+    source,
+    monitor,
     status,
     severity,
     type,
@@ -204,11 +235,15 @@ export default function Incidents() {
         <Select
           aria-label={t('Server')}
           value={host}
-          onChange={(e) => change(choose, e.target.value)}
+          onChange={(e) => {
+            change(choose, e.target.value)
+            if (e.target.value) setMonitor('')
+          }}
           options={[['', t('All servers')], ...servers.map<[string, string]>((s) => [s.id, s.name])]}
         />
       </div>
       <Availability host={host} />
+      <Statistics servers={names} monitors={new Map(monitors.map((m) => [m.id, m.config.name]))} />
       <div className="event-tools">
         <SearchBox value={q} onChange={(v) => change(query, v)} placeholder={t('Search incidents…')} />
         <Select
@@ -231,6 +266,23 @@ export default function Incidents() {
         />
       </div>
       <div className="event-dates">
+        <Field label={t('Source')}>
+          <Select
+            options={options('All', sources)}
+            value={source}
+            onChange={(e) => change(setSource, e.target.value)}
+          />
+        </Field>
+        <Field label={t('Monitor')}>
+          <Select
+            options={[['', t('All')], ...monitors.map<[string, string]>((m) => [m.id, m.config.name])]}
+            value={monitor}
+            onChange={(e) => {
+              change(setMonitor, e.target.value)
+              if (e.target.value) choose('')
+            }}
+          />
+        </Field>
         <label>
           {t('Start date')}
           <input
@@ -264,6 +316,8 @@ export default function Incidents() {
             onClick={() => {
               query('')
               choose('')
+              setSource('')
+              setMonitor('')
               state('')
               rank('')
               kind('')
@@ -295,7 +349,12 @@ export default function Incidents() {
                       {t(severities[e.severity])}
                     </span>
                   </td>
-                  <td>{names.get(e.serverId)?.name}</td>
+                  <td>
+                    {e.label ?? names.get(e.serverId)?.name ?? t('Core')}
+                    <small className="block muted">
+                      {t(sources[e.source ?? 'server'] ?? 'Resource')}
+                    </small>
+                  </td>
                   <td>
                     <button className="text-left font-medium">{t(events[e.type])}</button>
                     <small className="muted block">{describe(e, t)}</small>
@@ -327,9 +386,7 @@ export default function Incidents() {
           </Button>
         </div>
       )}
-      {selected && selectedServer && (
-        <Details event={selected} server={selectedServer} close={() => show()} now={now} />
-      )}
+      {selected && <Details event={selected} server={selectedServer} close={() => show()} now={now} />}
     </div>
   )
 }

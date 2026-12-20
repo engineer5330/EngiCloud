@@ -2,6 +2,27 @@ import { number } from '@/utils/format'
 import type { Key, Translate } from '@/locales'
 import type { Incident, IncidentStatus, Severity, EventType } from '@/types'
 export const events: Record<EventType, Key> = {
+  swap: 'High swap usage',
+  load: 'High load per core',
+  ioWait: 'High I/O wait',
+  steal: 'High CPU steal',
+  forecast: 'Projected traffic overage',
+  backup: 'Backup failure',
+  setup: 'VPS setup failed',
+  delivery: 'Delivery failed',
+  monitorDown: 'Monitor down',
+  http: 'HTTP error',
+  dns: 'DNS error',
+  tls: 'TLS error',
+  tcp: 'TCP port unavailable',
+  slow: 'Slow response',
+  certificate: 'Certificate warning',
+  heartbeat: 'Missing heartbeat',
+  serviceStopped: 'Service stopped',
+  serviceFailed: 'Service failed',
+  serviceRestart: 'Service restarted',
+  serviceFrequent: 'Frequent restarts',
+  serviceAutostart: 'Autostart disabled',
   inodes: 'Low inode count',
   pressure: 'Resource pressure',
   oom: 'OOM kills',
@@ -24,6 +45,7 @@ export const severities: Record<Severity, Key> = {
   critical: 'Critical',
 }
 const descriptions: Record<EventType, Key> = {
+  ...events,
   inodes: 'Low inode count',
   pressure: 'Resource pressure',
   oom: 'OOM kills',
@@ -36,6 +58,37 @@ const descriptions: Record<EventType, Key> = {
   reboot: 'Server restarted',
 }
 
+export const sources: Record<string, Key> = {
+  server: 'Server',
+  monitor: 'Monitor',
+  service: 'Systemd service',
+  certificate: 'SSL certificate',
+  heartbeat: 'Heartbeat',
+  core: 'Core',
+  backup: 'Backup',
+  delivery: 'Delivery',
+}
+export function valueUnit(type: EventType, t: Translate) {
+  if (
+    [
+      'load',
+      'swap',
+      'ioWait',
+      'steal',
+      'forecast',
+      'memory',
+      'cpu',
+      'disk',
+      'inodes',
+      'traffic',
+      'pressure',
+    ].includes(type)
+  )
+    return '%'
+  if (type === 'slow') return ' ' + t('ms')
+  if (type === 'certificate') return ' ' + t('d')
+  return ''
+}
 export function describe(event: Incident, t: Translate) {
   const pressure =
     event.resource === 'psiMemory'
@@ -48,7 +101,7 @@ export function describe(event: Incident, t: Translate) {
   const value =
     event.value == null || event.type === 'offline'
       ? ''
-      : ' · ' + number(event.value) + (event.type === 'oom' ? '' : '%')
+      : ' · ' + number(event.value) + valueUnit(event.type, t)
   return title + resource + value
 }
 export function reason(event: Incident, t: Translate) {

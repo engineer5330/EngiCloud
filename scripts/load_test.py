@@ -54,7 +54,7 @@ def history_bench(db, first, request, session, devices, proc):
         db.execute("INSERT INTO measurements SELECT server,time,? FROM samples WHERE server=?",
                    (json.dumps(sample), first))
     db.commit()
-    modern = db.execute("PRAGMA user_version").fetchone()[0] == 31
+    modern = db.execute("PRAGMA user_version").fetchone()[0] >= 31
     began = time.monotonic()
     if modern:
         while db.execute("SELECT count(*) FROM pending_rollups WHERE time<=?",

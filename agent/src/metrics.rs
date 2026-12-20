@@ -230,6 +230,7 @@ pub fn sample(prev: &Counters, current: &Counters) -> Result<Report> {
     let swap = extra.get("swapTotal").copied().unwrap_or_default();
     let mut report = Report {
         protocol: Some(PROTOCOL),
+        services: Some(Vec::new()),
         sampled_at: Some(current.sampled_at),
         boot_id: (!boot_id.is_empty()).then_some(boot_id),
         os: item(&text("/etc/os-release"), "PRETTY_NAME", '=')

@@ -1,7 +1,11 @@
 import { reliability } from './reliability'
 import { charts } from './charts'
 import { setup } from './setup'
+import { notificationRu } from './notifications'
+import { monitoring } from './monitoring'
 export const ru = {
+  ...notificationRu,
+  ...monitoring,
   ...setup,
   ...charts,
   ...reliability,

@@ -18,8 +18,9 @@ import { dateTime, duration, number, percent, scaled } from '@/utils/format'
 import { copy } from '@/utils/actions'
 import { ServerForm } from './forms'
 import Network from './Network'
+import Services from '../services/Services'
 
-const tabs = ['Overview', 'Network', 'Storage', 'System', 'Settings'] as const
+const tabs = ['Overview', 'Network', 'Storage', 'System', 'Services', 'Settings'] as const
 type Tab = (typeof tabs)[number]
 const useRange = create<{ range: Range }>(() => ({ range: 'live' }))
 type Focus = { at?: number; metric?: string; resource?: string }
@@ -190,13 +191,19 @@ function ServerDetails({ id, at, metric, resource }: Focus & { id: string }) {
     prefs = usePreferences((s) => s.settings)
   const row = rows.find((r) => r.server.id === id)
   const initialTab: Tab =
-    metric === 'disk' || metric === 'inodes' ? 'Storage' : metric === 'traffic' ? 'Network' : 'Overview'
+    metric === 'service'
+      ? 'Services'
+      : metric === 'disk' || metric === 'inodes'
+        ? 'Storage'
+        : metric === 'traffic'
+          ? 'Network'
+          : 'Overview'
   const [tab, setTab] = useState<Tab>(initialTab)
   const normalRange = useRange((s) => s.range)
   const [incidentRange, setIncidentRange] = useState<Exclude<Range, 'live'>>('1h')
   const [opened] = useState(Date.now)
   const range = at ? incidentRange : normalRange
-  const charts = tab !== 'Settings' && tab !== 'System'
+  const charts = tab !== 'Settings' && tab !== 'System' && tab !== 'Services'
   const end = at ? Math.min(opened, at + span[incidentRange] / 2) : undefined
   const [mount, chooseMount] = useState(initialTab === 'Storage' ? resource : undefined)
   const [network, chooseNetwork] = useState<string>()
@@ -318,6 +325,7 @@ function ServerDetails({ id, at, metric, resource }: Focus & { id: string }) {
       {tab === 'Network' && <Network {...props} resource={nic} choose={chooseNetwork} />}
       {tab === 'Storage' && <Storage {...props} resource={drive} choose={chooseMount} />}
       {tab === 'System' && <System row={row} />}
+      {tab === 'Services' && <Services id={id} focus={metric === 'service' ? resource : undefined} />}
       {tab === 'Settings' && (
         <>
           <SetupHistory server={s} />

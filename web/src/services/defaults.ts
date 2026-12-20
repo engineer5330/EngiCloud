@@ -1,6 +1,7 @@
 import type { Settings } from '@/types'
 
 export const defaults: Settings = {
+  overviewHidden: [],
   setupProfiles: [],
   title: 'EngiCloud',
   locale: 'ru',

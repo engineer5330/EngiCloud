@@ -1,4 +1,5 @@
 use super::*;
+use engicloud_protocol::SERVICES_HEADER;
 use engicloud_protocol::{Batch, Compatibility, MAX_BATCH, PROTOCOL};
 use std::sync::atomic::Ordering;
 
@@ -73,7 +74,7 @@ pub async fn report(
     State(app): State<App>,
     h: HeaderMap,
     Json(r): Json<Report>,
-) -> Result<StatusCode> {
+) -> Result<Response> {
     let key = header(&h, "x-engicloud-agent")?;
     let at = now();
     validate(&r, at)?;
@@ -97,6 +98,7 @@ pub async fn report(
     } else {
         accept_history(&mut tx, id, sampled, &r).await?
     };
+    let mut response = StatusCode::NO_CONTENT.into_response();
     if current && inserted {
         sqlx::query("UPDATE servers SET report=?,updated=?,previous_cpu=? WHERE id=?")
             .bind(serde_json::to_string(&r)?)
@@ -116,13 +118,19 @@ pub async fn report(
             && h.get("x-engicloud-replay-pending")
                 .is_some_and(|v| v == "1");
         nodes::live(&mut tx, id, &r, &prev, at, replay_pending).await?;
+        if r.services.is_some() {
+            let names = services::record(&mut tx, id, updated, at, &r, &prev).await?;
+            response
+                .headers_mut()
+                .insert(SERVICES_HEADER, names.parse().map_err(|_| INTERNAL)?);
+        }
     }
     tx.commit().await?;
     if inserted {
         app.health.reports.fetch_add(1, Ordering::Relaxed);
         app.notify();
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(response)
 }
 
 pub async fn batch(

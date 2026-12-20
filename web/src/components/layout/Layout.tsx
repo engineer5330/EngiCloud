@@ -4,6 +4,8 @@ import { useState, useEffect, type ReactNode } from 'react'
 import { Link, useNavigate, useLocation, Outlet } from '@tanstack/react-router'
 import {
   Activity,
+  Globe,
+  CalendarClock,
   Bell,
   Check,
   ChevronRight,
@@ -30,23 +32,26 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Menu, Item, IconButton, Modal } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { useDialogs, closeDialog, openDialog, addServer } from '@/stores/dialogs'
-import { usePreferences, useSetting, update } from '@/stores/preferences'
+import { useSetting, update } from '@/stores/preferences'
 import { useT, type Key } from '@/locales'
 import { useTheme, useNoMotion } from '@/hooks/theme'
-import { useIncidents, useServers, useStream, useMetrics } from '@/hooks/data'
+import { useQuery } from '@tanstack/react-query'
+import { useIncidentStats, useServers, useStream } from '@/hooks/data'
 import { services, isLive } from '@/services/api'
 import { matches, masked } from '@/utils/metrics'
 import { AddServer, RemoveServer, ServerForm } from '@/features/servers/forms'
 import { Wizard } from '@/features/setup/Wizard'
 import { Report } from '@/features/setup/Report'
-import { shouldNotify } from '@/features/incidents/notifications'
 import { events } from '@/features/incidents/events'
 import logo from '@/assets/logo.svg'
 
 const links = [
   ['/', House, 'Overview'],
   ['/servers', Server, 'Servers'],
+  ['/monitors', Globe, 'Monitors'],
   ['/incidents', Activity, 'Incidents'],
+  ['/notifications', Bell, 'Notifications'],
+  ['/maintenance', CalendarClock, 'Maintenance'],
   ['/settings', Settings, 'Settings'],
 ] as const
 const themes = [
@@ -110,39 +115,40 @@ function Profile({ full = false }: { full?: boolean }) {
 function Notifications() {
   const t = useT(),
     nav = useNavigate()
-  const servers = useServers().data ?? []
-  const settings = usePreferences((s) => s.settings)
-  const now = useMetrics().dataUpdatedAt || Date.now()
-  const active = (useIncidents().data ?? []).filter((e) =>
-    shouldNotify(
-      e,
-      servers.find((s) => s.id === e.serverId),
-      settings,
-      now,
-    ),
-  )
+  const { data } = useQuery({
+    queryKey: ['notifications', 'inbox', 'unread', '', 1],
+    queryFn: () => services.notifications.inbox('unread', '', 1),
+    throwOnError: false,
+    refetchInterval: 30000,
+  })
+  const recent = data?.items.slice(0, 5) ?? []
   return (
     <Menu
       className="notifications"
       trigger={
         <Button size="icon" variant="ghost" aria-label={t('Notifications')} className="relative">
           <Bell />
-          {!!active.length && <i className="unread" />}
+          {!!recent.length && <i className="unread" />}
         </Button>
       }
     >
       <h3>{t('Notifications')}</h3>
-      {active.length ? (
-        active.map((e) => (
-          <Item key={e.id} onClick={() => nav({ to: '/incidents', search: { incident: e.id } })}>
+      {recent.length ? (
+        recent.map((e) => (
+          <Item key={e.id} onClick={() => nav({ to: '/incidents', search: { incident: e.incidentId } })}>
             <i className={'dot ' + e.severity} />
-            {servers.find((s) => s.id === e.serverId)?.name} · {t(events[e.type])}
+            {e.name || t('Core')} · {t(events[e.eventType] ?? 'Event')}
+            {e.phase === 'resolved' ? ' · ' + t('Resolved') : ''}
           </Item>
         ))
       ) : (
         <p className="muted p-2">{t('No new notifications')}</p>
       )}
       <hr />
+      <Item onClick={() => nav({ to: '/notifications' })}>
+        {t('Notification center')}
+        <ChevronRight className="ml-auto" />
+      </Item>
       <Item onClick={() => nav({ to: '/incidents' })}>
         {t('View all incidents')}
         <ChevronRight className="ml-auto" />
@@ -245,7 +251,7 @@ function Sidebar({ hide }: { hide: () => void }) {
   const t = useT(),
     title = useSetting('title')
   const connection = useConnection((s) => s.state)
-  const active = (useIncidents().data ?? []).filter((e) => e.status === 'active').length
+  const active = useIncidentStats().data?.active ?? 0
   return (
     <>
       <Link className="brand" to="/" onClick={hide}>

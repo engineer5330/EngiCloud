@@ -162,7 +162,10 @@ pub async fn live(
     .fetch_one(&mut *db)
     .await?;
     let cfg: Config = serde_json::from_str(row.get("config"))?;
-    let watch = cfg.notifications && !cfg.maintenance && !row.get::<bool, _>("setup_active");
+    let watch = !maintenance::flags(db, "server", id, "").await?.1
+        && cfg.notifications
+        && !cfg.maintenance
+        && !row.get::<bool, _>("setup_active");
     if row.get::<Option<i64>, _>("offline").is_some() {
         sqlx::query("UPDATE servers SET offline=NULL WHERE id=?")
             .bind(id)
@@ -226,6 +229,7 @@ pub async fn sweep(app: &App, prune: bool) -> Result<()> {
          WHERE offline IS NOT NULL AND json_extract(config,'$.notifications')
          AND NOT json_extract(config,'$.maintenance')
          AND id NOT IN (SELECT server FROM setup_maintenance)
+         AND id NOT IN (SELECT target FROM planned WHERE scope='server' AND end IS NULL AND suppress)
          AND NOT EXISTS (SELECT 1 FROM events WHERE server=servers.id
                          AND type='offline' AND ended IS NULL)",
     )
@@ -277,7 +281,7 @@ pub async fn state(State(app): State<App>) -> Result<Json<Value>> {
     let mut db = app.db.begin().await?;
     let at_now = now();
     let mut reasons = std::collections::BTreeMap::<String, Vec<Value>>::new();
-    let events = sqlx::query("SELECT * FROM events WHERE ended IS NULL ORDER BY severity='critical' DESC, started DESC,id DESC")
+    let events = sqlx::query("SELECT * FROM events WHERE server IS NOT NULL AND ended IS NULL ORDER BY severity='critical' DESC, started DESC,id DESC")
         .fetch_all(&mut *db).await?;
     for event in events {
         reasons
@@ -314,7 +318,11 @@ pub async fn state(State(app): State<App>) -> Result<Json<Value>> {
         let open = reasons.remove(id).unwrap_or_default();
         let setup_active = row.get::<bool, _>("setup_active");
         server["setupMaintenance"] = json!(setup_active);
-        let status = if setup_active || server["maintenance"] == true {
+        report.as_object_mut().ok_or(INTERNAL)?.remove("services");
+        server["serviceSummary"] = services::summary(&mut db, id, offline.is_some()).await?;
+        let scheduled = maintenance::flags(&mut db, "server", id, "").await?.0;
+        server["scheduledMaintenance"] = json!(scheduled);
+        let status = if scheduled || setup_active || server["maintenance"] == true {
             "maintenance"
         } else if at <= 0 {
             "unknown"
@@ -370,12 +378,14 @@ pub(crate) async fn close_incidents(
         .bind(id)
         .execute(&mut *db)
         .await?;
-    sqlx::query("UPDATE events SET ended=? WHERE server=? AND ended IS NULL")
-        .bind(at)
-        .bind(id)
-        .execute(db)
-        .await?;
-    Ok(())
+    let retired = sqlx::query_scalar(
+        "UPDATE events SET ended=? WHERE server=? AND ended IS NULL RETURNING id",
+    )
+    .bind(at)
+    .bind(id)
+    .fetch_all(&mut *db)
+    .await?;
+    incidents::retire(db, retired, at).await
 }
 
 pub async fn update(
@@ -425,7 +435,7 @@ pub async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<St
 }
 pub async fn events(State(app): State<App>) -> Result<Json<Vec<Value>>> {
     let rows = sqlx::query(
-        "SELECT * FROM events ORDER BY ended IS NULL DESC,started DESC,id DESC LIMIT 500",
+        "SELECT * FROM events WHERE server IS NOT NULL ORDER BY ended IS NULL DESC,started DESC,id DESC LIMIT 500",
     )
     .fetch_all(&app.db)
     .await?;

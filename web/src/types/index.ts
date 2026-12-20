@@ -12,6 +12,7 @@ export const rangeSpan = {
   '24h': 86400000,
   '7d': 604800000,
   '30d': 2592000000,
+  '90d': 7776000000,
 }
 export const eventTypes = [
   'offline',
@@ -24,6 +25,27 @@ export const eventTypes = [
   'inodes',
   'pressure',
   'oom',
+  'swap',
+  'load',
+  'ioWait',
+  'steal',
+  'forecast',
+  'backup',
+  'setup',
+  'delivery',
+  'monitorDown',
+  'http',
+  'dns',
+  'tls',
+  'tcp',
+  'slow',
+  'certificate',
+  'heartbeat',
+  'serviceStopped',
+  'serviceFailed',
+  'serviceRestart',
+  'serviceFrequent',
+  'serviceAutostart',
 ] as const
 export type EventType = (typeof eventTypes)[number]
 export type Severity = 'critical' | 'warning' | 'info'
@@ -66,6 +88,8 @@ export interface Server extends ServerConfig {
   agentUpdate?: boolean
   agentCompatible?: boolean
   reasons?: Incident[]
+  scheduledMaintenance?: boolean
+  serviceSummary?: { total: number; active: number; failed: number; unknown: number }
   setupMaintenance?: boolean
   id: string
   ip: string
@@ -160,7 +184,29 @@ export interface TrafficReport {
   from: number
   until: number
 }
+export interface IncidentStats {
+  active: number
+  activeCritical: number
+  unresolved: number
+  total: number
+  critical: number
+  averageMs: number | null
+  mttr: number | null
+  mtta: number | null
+  longestMs: number | null
+  servers: { id: string; count: number }[]
+  monitors: { id: string; count: number }[]
+}
+export interface TimelineEntry {
+  time: number
+  kind: string
+  detail: string
+}
 export interface Incident {
+  source?: string
+  monitorId?: string
+  label?: string
+  acknowledgedAt?: number
   id: string
   serverId: string
   type: EventType
@@ -174,6 +220,8 @@ export interface Incident {
   threshold?: number
 }
 export interface EventFilters {
+  monitor?: string
+  source?: string
   page: number
   limit: number
   server?: string
@@ -210,6 +258,7 @@ export interface Diagnostics {
   backupLimit: number
 }
 export interface Settings {
+  overviewHidden: string[]
   thresholds?: Thresholds
   setupProfiles: import('@/services/api/setup').SetupTemplate[]
   title: string

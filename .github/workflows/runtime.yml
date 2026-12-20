@@ -11,6 +11,10 @@ on:
       - Cargo.toml
       - Cargo.lock
       - deploy/runtime.sh
+      - deploy/runtime.py
+      - deploy/settings.py
+      - deploy/test_settings.py
+      - deploy/Caddyfile
       - deploy/test_vps_setup.py
       - deploy/install_runtime.py
       - deploy/test_install_runtime.py

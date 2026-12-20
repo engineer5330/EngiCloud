@@ -14,13 +14,13 @@ export type MetricLine = {
   key: string
   label: string
   color: string
-  unit?: '%' | 'GB' | 'B' | 'MB' | 'MB/s'
+  unit?: '%' | 'GB' | 'B' | 'MB' | 'MB/s' | 'ms'
   network?: boolean
 }
 export type Line = MetricLine & ReturnType<typeof metricSeries> & { enabled: boolean }
 export type ChartData = {
   data?: ChartPoint[]
-  range: Range
+  range: Range | '90d'
   stats?: Series['stats']
   step?: number
   at?: number
@@ -88,7 +88,7 @@ export function Chart({
     >
       <div className="chart-head">
         <h2>{title}</h2>
-        {change && <RangeSelector range={range} change={change} />}
+        {change && range !== '90d' && <RangeSelector range={range} change={change} />}
       </div>
       {change && (
         <div className="legends">

@@ -36,6 +36,32 @@ const details = createRoute({
   }),
   component: lazyRouteComponent(() => import('@/features/servers/Details')),
 })
+const monitors = createRoute({
+  getParentRoute: parent,
+  path: 'monitors',
+  component: lazyRouteComponent(() => import('@/features/monitors/Monitors')),
+})
+const monitor = createRoute({
+  getParentRoute: parent,
+  path: 'monitors/$id',
+  validateSearch: (q): { section?: string; at?: number } => ({
+    section: typeof q.section === 'string' ? q.section : undefined,
+    at: typeof q.at === 'number' && q.at > 0 && q.at <= Date.now() ? q.at : undefined,
+  }),
+  component: lazyRouteComponent(() => import('@/features/monitors/Details')),
+})
+const maintenance = createRoute({
+  getParentRoute: parent,
+  path: 'maintenance',
+  component: lazyRouteComponent(() => import('@/features/maintenance/Maintenance')),
+})
+const notifications = createRoute({
+  getParentRoute: parent,
+  path: 'notifications',
+  validateSearch: (q): { section?: string } =>
+    typeof q.section === 'string' ? { section: q.section } : {},
+  component: lazyRouteComponent(() => import('@/features/notifications')),
+})
 const incidents = createRoute({
   getParentRoute: parent,
   path: 'incidents',
@@ -58,7 +84,17 @@ const login = createRoute({
 export const router = createRouter({
   basepath: import.meta.env.BASE_URL,
   routeTree: root.addChildren([
-    shell.addChildren([overview, servers, details, incidents, settings]),
+    shell.addChildren([
+      overview,
+      servers,
+      details,
+      monitors,
+      monitor,
+      incidents,
+      notifications,
+      maintenance,
+      settings,
+    ]),
     login,
   ]),
   scrollRestoration: true,

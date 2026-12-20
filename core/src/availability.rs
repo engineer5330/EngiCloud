@@ -72,7 +72,10 @@ pub async fn get(State(app): State<App>, Query(q): Query<Window>) -> Result<Json
     let id = q.id.filter(|s| !s.is_empty());
     let rows = sqlx::query(
         "SELECT s.id,s.since,s.updated,s.offline,a.kind,a.started,a.ended
-         FROM servers s LEFT JOIN availability_intervals a ON a.server=s.id
+         FROM servers s LEFT JOIN (
+           SELECT server,kind,started,ended FROM availability_intervals
+           UNION ALL SELECT target,'scheduled',start,end FROM planned WHERE scope='server' AND exclude
+         ) a ON a.server=s.id
          AND a.started<?1 AND (a.ended IS NULL OR a.ended>?2)
          WHERE ?3 IS NULL OR s.id=?3",
     )

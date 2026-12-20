@@ -35,6 +35,16 @@ class SettingsTest(unittest.TestCase):
         self.assertIn('      - ./private:/data', core.splitlines())
         self.assertNotIn('ENGICLOUD_BACKUP_', others)
         self.assertNotIn('./private:', others)
+        worker, static = others.split('\n  static:\n')
+        self.assertIn('ENGICLOUD_DOMAIN: &domain "panel.example.org"', env)
+        self.assertIn('ENGICLOUD_HOST_ADDRESSES: /ipc/host-addresses', env)
+        self.assertIn('ENGICLOUD_DOMAIN: *domain', worker)
+        self.assertIn('ENGICLOUD_SSH_HOST_ADDRESSES: /ipc/host-addresses', worker)
+        self.assertIn('      - ./ssh-ipc:/ipc:ro', core.splitlines())
+        self.assertNotIn('/ipc', static)
+        self.assertIn('    networks: [internal, core-outbound]', core.splitlines())
+        self.assertIn('    networks: [ssh-outbound]', worker.splitlines())
+        self.assertNotIn('ports:', compose)
 
     def test_rejects_unsafe_inputs(self):
         for value in ('', '29', '7201', '-1', '300;id', '45m', '30\n'):
@@ -72,6 +82,9 @@ class SettingsTest(unittest.TestCase):
                     self.assertTrue(send.call_args.args[0][-1].endswith(' panel.example.org 7200'))
                 with patch.dict(os.environ, ENGICLOUD_MIGRATION_TIMEOUT_SECONDS='7201'):
                     with self.assertRaises(SystemExit):
+                        runtime.main()
+                with patch.object(runtime.install_runtime, 'MAX_RUNTIME_BYTES', 1):
+                    with self.assertRaisesRegex(SystemExit, 'size limit'):
                         runtime.main()
                 self.assertEqual(send.call_count, 2)
             self.assertEqual(source.read_text(), script)

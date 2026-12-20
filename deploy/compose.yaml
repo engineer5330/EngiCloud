@@ -15,6 +15,8 @@ services:
       core: 0
     environment:
       ENGICLOUD_SSH_SOCKET: /ipc/ssh.sock
+      ENGICLOUD_DOMAIN: &domain "@ENGICLOUD_DOMAIN@"
+      ENGICLOUD_HOST_ADDRESSES: /ipc/host-addresses
       # Large migrations can spill index sorts to disk on a read-only root.
       SQLITE_TMPDIR: /data
       ENGICLOUD_BACKUP_HOURS: "${ENGICLOUD_BACKUP_HOURS:-24}"
@@ -26,7 +28,7 @@ services:
       - ./private:/data
       - ./runtime:/runtime:ro
       - ./ssh-ipc:/ipc:ro
-    networks: [internal]
+    networks: [internal, core-outbound]
   ssh-worker:
     image: caddy:2.9
     entrypoint: ["/runtime/current/engicloud-core", "ssh-worker"]
@@ -43,7 +45,7 @@ services:
       core: 0
     environment:
       ENGICLOUD_SSH_SOCKET: /ipc/ssh.sock
-      ENGICLOUD_DOMAIN: "@ENGICLOUD_DOMAIN@"
+      ENGICLOUD_DOMAIN: *domain
       ENGICLOUD_SSH_HOST_ADDRESSES: /ipc/host-addresses
       ENGICLOUD_SSH_ALLOW: ${ENGICLOUD_SSH_ALLOW:-}
       ENGICLOUD_SSH_EXCLUDE: ${ENGICLOUD_SSH_EXCLUDE:-}
@@ -73,6 +75,7 @@ services:
       proxy:
         aliases: [engicloud-static]
 networks:
+  core-outbound: {}
   ssh-outbound: {}
   internal:
     internal: true

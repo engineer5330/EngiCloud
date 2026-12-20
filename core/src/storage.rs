@@ -213,6 +213,20 @@ pub async fn schedule(app: App) {
             eprintln!("SQLite backup or restore verification failed");
         }
         app.health.backup_ok.store(ok, Ordering::Relaxed);
+        let sql = if ok {
+            "UPDATE events SET ended=? WHERE source='backup' AND ended IS NULL"
+        } else {
+            "INSERT OR IGNORE INTO events(source,type,severity,started) VALUES('backup','backup','critical',?)"
+        };
+        if sqlx::query(sql)
+            .bind(now())
+            .execute(&app.db)
+            .await
+            .is_ok_and(|r| r.rows_affected() > 0)
+        {
+            app.notify()
+        }
+
         tokio::time::sleep(Duration::from_secs(300)).await;
     }
 }
@@ -345,11 +359,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(duration, 15000);
-        check(&path, 31);
+        check(&path, 40);
         app.db.close().await;
         drop(db);
         let app = App::open(dir.path().into(), secret()).await.unwrap();
-        check(&path, 31);
+        check(&path, 40);
         let mut policy = Policy {
             hours: 1,
             days: 1,
@@ -365,7 +379,7 @@ mod tests {
         }
         let copies = inventory(&folder).unwrap();
         assert_eq!(copies.len(), 2);
-        check(&copies[1].1, 31);
+        check(&copies[1].1, 40);
         policy.budget = 1;
         assert!(backup(dir.path(), policy, stamp + DAY * 2, false).is_err());
         assert_eq!(inventory(&folder).unwrap(), copies);

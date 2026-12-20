@@ -6,6 +6,7 @@ export function shouldNotify(
   settings: Settings,
   now: number,
 ) {
+  if (!event.serverId) return event.status === 'active' && now - event.started >= settings.delay * 1000
   if (
     !server?.notifications ||
     server.maintenance ||

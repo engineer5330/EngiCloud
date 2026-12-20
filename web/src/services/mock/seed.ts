@@ -90,7 +90,7 @@ export function seedEvents(now: number): Incident[] {
     ['de-01', 'offline', 7913, 13],
     ['nl-01', 'memory', 18702, 28, 89],
   ]
-  return events.map(([serverId, type, minutes, duration, value], i) => ({
+  const initial: Incident[] = events.map(([serverId, type, minutes, duration, value], i) => ({
     id: String(i),
     serverId,
     type,
@@ -102,4 +102,78 @@ export function seedEvents(now: number): Incident[] {
       type === 'offline' ? 'critical' : type === 'online' || type === 'reboot' ? 'info' : 'warning',
     status: duration === undefined ? 'active' : 'resolved',
   }))
+
+  const added: Incident[] = [
+    {
+      id: '20',
+      type: 'http',
+      monitorId: 'gateway',
+      source: 'monitor',
+      label: 'Gateway',
+      serverId: '',
+      status: 'active',
+      resource: '502',
+      started: now - 3600000,
+      severity: 'critical',
+    },
+    {
+      id: '21',
+      type: 'slow',
+      monitorId: 'search',
+      source: 'monitor',
+      label: 'Search API',
+      serverId: '',
+      value: 1642,
+      status: 'active',
+      started: now - 3800000,
+      severity: 'warning',
+    },
+    {
+      id: '22',
+      type: 'certificate',
+      monitorId: 'edge',
+      source: 'certificate',
+      label: 'Edge TLS',
+      serverId: '',
+      value: 4,
+      status: 'active',
+      started: now - 3900000,
+      severity: 'warning',
+    },
+    {
+      id: '23',
+      type: 'heartbeat',
+      monitorId: 'backup',
+      source: 'heartbeat',
+      label: 'Nightly backup',
+      serverId: '',
+      status: 'active',
+      started: now - 4000000,
+      severity: 'critical',
+    },
+    {
+      id: '24',
+      type: 'serviceFailed',
+      source: 'service',
+      resource: 'nginx.service',
+      serverId: 'de-01',
+      status: 'active',
+      started: now - 3600000,
+      severity: 'critical',
+    },
+    {
+      id: '25',
+      type: 'http',
+      monitorId: 'website',
+      source: 'monitor',
+      resource: '503',
+      label: 'Website',
+      serverId: '',
+      status: 'resolved',
+      started: now - 5700000,
+      ended: now - 5380000,
+      severity: 'warning',
+    },
+  ]
+  return [...initial, ...added].sort((a, b) => b.started - a.started)
 }

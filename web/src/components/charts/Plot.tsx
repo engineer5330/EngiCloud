@@ -19,7 +19,7 @@ export default function Plot({
   at,
 }: {
   lines: Line[]
-  range: Range
+  range: Range | '90d'
   theme: string
   unit: string
   factor: number
@@ -53,7 +53,7 @@ export default function Plot({
     const fmt =
       !daily && lines[0].data.length > 1 && lines[0].data.at(-1)![0] - lines[0].data[0][0] < 300000
         ? 'time'
-        : range === '7d' || range === '30d'
+        : range === '7d' || range === '30d' || range === '90d'
           ? 'day'
           : 'short'
     const animation = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
