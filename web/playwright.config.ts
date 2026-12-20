@@ -15,6 +15,7 @@ function servers(): PlaywrightTestConfig['webServer'] {
         timeout: 600000,
         env: {
           ENGICLOUD_DATA: data,
+          ENGICLOUD_SITE_UPDATE_SOCKET: resolve(data, 'site-update.sock'),
           ENGICLOUD_INSTALLER: resolve('../agent/install.sh'),
           ENGICLOUD_BIND: '127.0.0.1:18081',
         },

@@ -1,0 +1,12 @@
+[Unit]
+Description=EngiCloud site update requests from Core
+
+[Socket]
+ListenStream=%h/engicloud/site-ipc/update.sock
+DirectoryMode=0700
+SocketMode=0600
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

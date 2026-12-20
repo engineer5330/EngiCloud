@@ -15,6 +15,7 @@ services:
       core: 0
     environment:
       ENGICLOUD_SSH_SOCKET: /ipc/ssh.sock
+      ENGICLOUD_SITE_UPDATE_SOCKET: /site-ipc/update.sock
       ENGICLOUD_DOMAIN: &domain "@ENGICLOUD_DOMAIN@"
       ENGICLOUD_HOST_ADDRESSES: /ipc/host-addresses
       # Large migrations can spill index sorts to disk on a read-only root.
@@ -28,6 +29,7 @@ services:
       - ./private:/data
       - ./runtime:/runtime:ro
       - ./ssh-ipc:/ipc:ro
+      - ./site-ipc:/site-ipc:ro
     networks: [internal, core-outbound]
   ssh-worker:
     image: caddy:2.9

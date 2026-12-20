@@ -1,5 +1,6 @@
-"""Receive static files on site. Only the local operator invokes this over SSH."""
+"""Validate and switch a static release while the caller holds publish.lock."""
 
+import filecmp
 import fcntl
 import os
 from pathlib import Path
@@ -47,8 +48,7 @@ def link(name, destination):
     temp.replace(ROOT / name)
 
 
-def check(folder):
-    domain = sys.argv[2]
+def check(folder, domain):
     html = (folder / 'index.html').read_bytes()
     script = re.search(rb'src="(/projects/engicloud/assets/[\w.-]+\.js)"', html)
     if not script:
@@ -57,14 +57,32 @@ def check(folder):
     for url, expected in [(PREFIX, html), (PREFIX+'servers/de-01', html),
                           (asset, (folder / asset.removeprefix(PREFIX)).read_bytes())]:
         result = subprocess.check_output([
-            'curl', '-fsS', '--max-time', '15', '--resolve', f'{domain}:443:127.0.0.1',
+            'curl', '-q', '-fsS', '--noproxy', '*', '--max-time', '15', '--resolve', f'{domain}:443:127.0.0.1',
             f'https://{domain}' + url
         ])
         if result != expected:
             raise RuntimeError('Origin returned an unexpected response for ' + url)
 
 
-def activate(revision):
+def same_files(stage, target):
+    if target.is_symlink() or not target.is_dir():
+        return False
+    paths = {p.relative_to(stage) for p in stage.rglob('*')}
+    if paths != {p.relative_to(target) for p in target.rglob('*')}:
+        return False
+    for name in paths:
+        saved = target / name
+        if saved.is_symlink():
+            return False
+        if (stage / name).is_dir():
+            if not saved.is_dir():
+                return False
+        elif not saved.is_file() or not filecmp.cmp(stage / name, saved, shallow=False):
+            return False
+    return True
+
+
+def activate(revision, domain, stream=None):
     os.umask(0o022)
     previous = (ROOT / 'current').resolve(strict=True)
     if previous.parent != RELEASES:
@@ -80,27 +98,32 @@ def activate(revision):
         with tempfile.TemporaryDirectory(dir=ROOT.parent) as incoming:
             stage = Path(incoming) / 'site'
             stage.mkdir()
-            unpack(sys.stdin.buffer, stage, revision)
+            unpack(stream, stage, revision)
             if not target.exists():
                 stage.rename(target)
-            elif (stage / 'index.html').read_bytes() != (target / 'index.html').read_bytes():
+            elif not same_files(stage, target):
                 raise ValueError('Revision already exists with different content')
     if target != previous:
         link('current', target)
     try:
-        check(target)
+        check(target, domain)
+        if target != previous:
+            link('previous', previous)
     except BaseException:
         link('current', previous)
         raise
     if target != previous:
-        link('previous', previous)
-        for folder in RELEASES.iterdir():
-            if folder not in (previous, target) and re.fullmatch('[a-f0-9]{40}', folder.name):
-                shutil.rmtree(folder)
-    print('EngiCloud live:', target.name)
+        try:
+            for folder in RELEASES.iterdir():
+                if folder not in (previous, target) and re.fullmatch('[a-f0-9]{40}', folder.name):
+                    shutil.rmtree(folder)
+        except OSError:
+            # The switch and health checks already succeeded. Retry cleanup next time.
+            print('Could not clean up an older site release', file=sys.stderr)
+    return target.name
 
 
 if __name__ == '__main__':
     with (ROOT.parent / 'publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        activate(sys.argv[1])
+        print('EngiCloud live:', activate(sys.argv[1], sys.argv[2], sys.stdin.buffer))

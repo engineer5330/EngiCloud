@@ -2,6 +2,7 @@ import { zones } from '@/utils/schedule'
 import { ChannelSettings } from '@/features/notifications'
 import { ThresholdFields } from './Thresholds'
 import Diagnostics from './Diagnostics'
+import SiteUpdatePanel from './SiteUpdate'
 import { panelVersion } from '@/services/version'
 import { useState, type ReactNode, type FormEvent } from 'react'
 import { useSearch, useNavigate } from '@tanstack/react-router'
@@ -506,6 +507,7 @@ export default function Settings() {
         </div>
         <div className="stack">
           <Content />
+          {key === 'about' && <SiteUpdatePanel />}
         </div>
       </div>
     </div>

@@ -1,3 +1,4 @@
+import type { SiteUpdateService } from './siteUpdate'
 import type { MonitorApi } from './monitors'
 import type { UnitApi } from './services'
 import type { MaintenanceApi } from './maintenance'
@@ -70,6 +71,7 @@ export interface AuthService {
   changePassword(password: string, currentPassword: string): Promise<void>
 }
 export interface Services {
+  siteUpdate: SiteUpdateService
   notifications: NotificationApi
   monitors: MonitorApi
   units: UnitApi

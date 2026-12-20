@@ -1,3 +1,4 @@
+import { siteUpdateSimulation } from './siteUpdate'
 import { isActive } from '@/utils/schedule'
 import { unitSimulation } from './services'
 import { monitorSimulation, stats } from './monitors'
@@ -188,6 +189,7 @@ export function createMock(): Services {
     }
   }
   return {
+    siteUpdate: siteUpdateSimulation(),
     monitors,
     units: units.api,
     notifications: mockNotifications(

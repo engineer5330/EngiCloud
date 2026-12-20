@@ -1,5 +1,4 @@
 import io
-import sys
 import tarfile
 import tempfile
 import unittest
@@ -42,15 +41,13 @@ class PublishTest(unittest.TestCase):
         self.addCleanup(overrides.stop)
 
     def publish(self):
-        with patch.object(sys, 'stdin') as stdin:
-            stdin.buffer = bundle()
-            activate.activate(NEW)
+        activate.activate(NEW, 'panel.example.org', bundle())
 
     @patch.object(activate, 'check')
     def test_publish_and_rollback(self, check):
         self.publish()
         self.assertEqual((self.root / 'current').resolve().name, NEW)
-        activate.activate('rollback')
+        activate.activate('rollback', 'panel.example.org')
         self.assertEqual((self.root / 'current').resolve().name, OLD)
         self.assertEqual(check.call_count, 2)
 
@@ -59,6 +56,16 @@ class PublishTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.publish()
         self.assertEqual((self.root / 'current').resolve().name, OLD)
+
+    @patch.object(activate, 'check')
+    def test_reused_release_requires_every_asset_to_match(self, check):
+        self.publish()
+        activate.activate('rollback', 'panel.example.org')
+        (self.releases / NEW / 'assets/main.js').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'different content'):
+            self.publish()
+        self.assertEqual((self.root / 'current').resolve().name, OLD)
+        self.assertEqual(check.call_count, 2)
 
     def test_rejects_unexpected_files_and_broken_asset_paths(self):
         for override in [{'../file': b''}, {'.env': b''}, {'assets/probe.sh':b''},

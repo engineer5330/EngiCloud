@@ -1,9 +1,11 @@
+import { siteUpdate } from './siteUpdate'
 import { reliability } from './reliability'
 import { charts } from './charts'
 import { setup } from './setup'
 import { notificationRu } from './notifications'
 import { monitoring } from './monitoring'
 export const ru = {
+  ...siteUpdate,
   ...notificationRu,
   ...monitoring,
   ...setup,
